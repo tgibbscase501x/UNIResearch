@@ -82,7 +82,7 @@ ADC_Status_t adc_Init(void) {
 	ADC_Status_t adc_status = adc_WriteReg(ADS131M02_REGADR_CLOCK, 0x000eu); // Disable all channels and keep all other settings default
 	if(adc_status != ADC_OK) return adc_status;
 
-	adc_status = adc_WriteReg(ADS131M02_REGADR_CH0_CFG, 0x0000u);
+	adc_status = adc_WriteReg(ADS131M02_REGADR_CH0_CFG, 0x0000u); //0x0000u
 	if(adc_status != ADC_OK) return adc_status;
 
 	adc_status = adc_WriteReg(ADS131M02_REGADR_CH1_CFG, 0x0001u);

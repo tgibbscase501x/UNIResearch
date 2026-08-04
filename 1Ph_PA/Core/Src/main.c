@@ -35,9 +35,8 @@ typedef struct {
 } SAMPLE_Buffer_t;
 
 typedef struct {
-	uint8_t header;
+	uint32_t header;
 	float32_t data[FREQ_FIR_BLOCK_SIZE];
-	uint8_t tailer;
 } Packet_t;
 
 typedef enum {
@@ -53,11 +52,10 @@ typedef enum {
 /* USER CODE BEGIN PD */
 #define DIVIDER_SCALE		401.399f
 #define ADC_COUNTS_24BIT 	8388608.0f
-#define VREF					1.2f
+#define VREF				1.2f
 #define ADC_PACKET_SIZE		12u
 
-#define PACKET_HEADER 		0xFEu
-#define PACKET_TAILER		0x44u
+#define PACKET_HEADER 		0xA55AC33Cu
 /* USER CODE END PD */
 
 /* Private macro -------------------------------------------------------------*/
@@ -98,7 +96,7 @@ arm_rfft_fast_instance_f32 fft0, fft1;
 
 Packet_t data_pack = {
 	.header = PACKET_HEADER,
-	.tailer = PACKET_TAILER
+	.data = {0.0f}
 };
 
 /* USER CODE END PV */
@@ -187,11 +185,11 @@ int main(void)
 			float32_t voltage = (float32_t)buff->samples_ch0[i] * (ADC_VREF / ADC_COUNTS_24BIT);// * ADC_DIVIDER_SCALE;
 			float32_t current = (float32_t)buff->samples_ch1[i] * (ADC_VREF / ADC_COUNTS_24BIT);// * ADC_DIVIDER_SCALE;
 			data_pack.data[i] = voltage;
-			fir_in_ch0[i] = voltage;
-			ch0_fft_in[i] = voltage;// * hamming_window[i];
+			//fir_in_ch0[i] = voltage;
+			//ch0_fft_in[i] = voltage;// * hamming_window[i];
 			voltage_rms_buff[i] = voltage * voltage;
-			fir_in_ch1[i] = current;
-			ch1_fft_in[i] = current;// * hamming_window[i];
+			//fir_in_ch1[i] = current;
+			//ch1_fft_in[i] = current;// * hamming_window[i];
 			current_rms_buff[i] = current * current;
 		}
 		buff->locked = 0u;
@@ -209,12 +207,12 @@ int main(void)
 		(void)arm_sqrt_f32(current_srms, &current_rms);
 
 		// Decimation with fir filter
-		arm_fir_decimate_f32(&FreqEstFir_ch0, fir_in_ch0, fir_out_ch0, FREQ_FIR_BLOCK_SIZE);
-		arm_fir_decimate_f32(&FreqEstFir_ch1, fir_in_ch1, fir_out_ch1, FREQ_FIR_BLOCK_SIZE);
+		//arm_fir_decimate_f32(&FreqEstFir_ch0, fir_in_ch0, fir_out_ch0, FREQ_FIR_BLOCK_SIZE);
+		//arm_fir_decimate_f32(&FreqEstFir_ch1, fir_in_ch1, fir_out_ch1, FREQ_FIR_BLOCK_SIZE);
 
 		// FFT
-		arm_rfft_fast_f32(&fft0, ch0_fft_in, ch0_fft_out, 0u);
-		arm_rfft_fast_f32(&fft1, ch1_fft_in, ch1_fft_out, 0u);
+		//arm_rfft_fast_f32(&fft0, ch0_fft_in, ch0_fft_out, 0u);
+		//arm_rfft_fast_f32(&fft1, ch1_fft_in, ch1_fft_out, 0u);
 
 		/*if(uart_busy == 0u) {
 			uart_busy = 1u;
