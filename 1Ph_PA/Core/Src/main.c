@@ -172,10 +172,10 @@ int main(void)
 			float32_t voltage = (float32_t)buff->samples_ch0[i] * (ADC_VREF / ADC_COUNTS_24BIT) * ADC_DIVIDER_SCALE;
 			float32_t current = (float32_t)buff->samples_ch1[i] * (ADC_VREF / ADC_COUNTS_24BIT) * ADC_DIVIDER_SCALE;
 			fir_in_ch0[i] = voltage;
-			ch0_fft_in[i] = voltage * hamming_window[i];
+			ch0_fft_in[i] = voltage;// * hamming_window[i];
 			voltage_rms_buff[i] = voltage * voltage;
 			fir_in_ch1[i] = current;
-			ch1_fft_in[i] *= current * hamming_window[i];
+			ch1_fft_in[i] = current;// * hamming_window[i];
 			current_rms_buff[i] = current * current;
 		}
 		buff->locked = 0u;
