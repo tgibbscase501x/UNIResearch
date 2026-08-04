@@ -34,6 +34,12 @@ typedef struct {
 	int32_t samples_ch1[FREQ_FIR_BLOCK_SIZE];
 } SAMPLE_Buffer_t;
 
+typedef struct {
+	uint8_t header;
+	float32_t data[FREQ_FIR_BLOCK_SIZE];
+	uint8_t tailer;
+} Packet_t;
+
 typedef enum {
 	ERROR_NONE = 0u,
 	ERROR_SPI =	0b00000001,
@@ -47,8 +53,11 @@ typedef enum {
 /* USER CODE BEGIN PD */
 #define DIVIDER_SCALE		401.399f
 #define ADC_COUNTS_24BIT 	8388608.0f
-#define VREF				1.2f
+#define VREF					1.2f
 #define ADC_PACKET_SIZE		12u
+
+#define PACKET_HEADER 		0xFEu
+#define PACKET_TAILER		0x44u
 /* USER CODE END PD */
 
 /* Private macro -------------------------------------------------------------*/
@@ -86,6 +95,12 @@ float32_t ch0_fft_out[FREQ_FIR_BLOCK_SIZE] = {0.0f}, ch1_fft_out[FREQ_FIR_BLOCK_
 float32_t voltage_rms_buff[FREQ_FIR_BLOCK_SIZE] = {0.0f}, current_rms_buff[FREQ_FIR_BLOCK_SIZE] = {0.0f};
 float32_t voltage_rms = 0.0f, current_rms = 0.0f;
 arm_rfft_fast_instance_f32 fft0, fft1;
+
+Packet_t data_pack = {
+	.header = PACKET_HEADER,
+	.tailer = PACKET_TAILER
+};
+
 /* USER CODE END PV */
 
 /* Private function prototypes -----------------------------------------------*/
@@ -169,8 +184,9 @@ int main(void)
 		__enable_irq();
 
 		for(uint16_t i = 0u; i < FREQ_FIR_BLOCK_SIZE; i++) {
-			float32_t voltage = (float32_t)buff->samples_ch0[i] * (ADC_VREF / ADC_COUNTS_24BIT) * ADC_DIVIDER_SCALE;
-			float32_t current = (float32_t)buff->samples_ch1[i] * (ADC_VREF / ADC_COUNTS_24BIT) * ADC_DIVIDER_SCALE;
+			float32_t voltage = (float32_t)buff->samples_ch0[i] * (ADC_VREF / ADC_COUNTS_24BIT);// * ADC_DIVIDER_SCALE;
+			float32_t current = (float32_t)buff->samples_ch1[i] * (ADC_VREF / ADC_COUNTS_24BIT);// * ADC_DIVIDER_SCALE;
+			data_pack.data[i] = voltage;
 			fir_in_ch0[i] = voltage;
 			ch0_fft_in[i] = voltage;// * hamming_window[i];
 			voltage_rms_buff[i] = voltage * voltage;
@@ -181,7 +197,8 @@ int main(void)
 		buff->locked = 0u;
 		if(uart_busy == 0u) {
 			uart_busy = 1u;
-			(void)HAL_UART_Transmit_DMA(&huart1, (uint8_t*)fir_in_ch0, sizeof(fir_in_ch0));
+			(void)HAL_UART_Transmit_DMA(&huart1, (uint8_t*)&data_pack, sizeof(data_pack));
+			//(void)HAL_UART_Transmit_DMA(&huart1, (uint8_t*)fir_in_ch0, sizeof(fir_in_ch0));
 		}
 
 		// RMS calulations
