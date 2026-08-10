@@ -92,6 +92,7 @@ float32_t ch0_fft_out[FREQ_FIR_BLOCK_SIZE] = {0.0f}, ch1_fft_out[FREQ_FIR_BLOCK_
 
 float32_t voltage_rms_buff[FREQ_FIR_BLOCK_SIZE] = {0.0f}, current_rms_buff[FREQ_FIR_BLOCK_SIZE] = {0.0f};
 float32_t voltage_rms = 0.0f, current_rms = 0.0f;
+float32_t active_power = 0.0f, reactive_power = 0.0f, apparent_power = 0.0f;
 arm_rfft_fast_instance_f32 fft0, fft1;
 
 Packet_t data_pack = {
@@ -191,6 +192,7 @@ int main(void)
 			//fir_in_ch1[i] = current;
 			//ch1_fft_in[i] = current;// * hamming_window[i];
 			current_rms_buff[i] = current * current;
+			active_power += voltage * current;
 		}
 		buff->locked = 0u;
 		if(uart_busy == 0u) {
@@ -198,6 +200,10 @@ int main(void)
 			(void)HAL_UART_Transmit_DMA(&huart1, (uint8_t*)&data_pack, sizeof(data_pack));
 			//(void)HAL_UART_Transmit_DMA(&huart1, (uint8_t*)fir_in_ch0, sizeof(fir_in_ch0));
 		}
+		// Power calulations
+		active_power = (1/1024) * active_power;
+		reactive_power = (1/1024) * 0.0f;
+		apparent_power = active_power * active_power  + reactive_power * reactive_power;
 
 		// RMS calulations
 		float32_t voltage_srms = 0.0f, current_srms = 0.0f;
