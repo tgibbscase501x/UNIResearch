@@ -154,14 +154,6 @@ int main(void)
   /* USER CODE BEGIN 2 */
   if(arm_rfft_fast_init_f32(&fft0, FREQ_FIR_BLOCK_SIZE) != ARM_MATH_SUCCESS) Error_Handler();
   if(arm_rfft_fast_init_f32(&fft1, FREQ_FIR_BLOCK_SIZE) != ARM_MATH_SUCCESS) Error_Handler();
-  if(arm_fir_decimate_init_f32(&FreqEstFir_ch0, FREQ_FIR_NUM_TAPS, FREQ_DECIM_FACTOR, freq_fir_coeffs, freq_fir_state_ch0,
-		  FREQ_FIR_BLOCK_SIZE) != ARM_MATH_SUCCESS) {
-  	Error_Handler();
-  }
-  if(arm_fir_decimate_init_f32(&FreqEstFir_ch1, FREQ_FIR_NUM_TAPS, FREQ_DECIM_FACTOR, freq_fir_coeffs, freq_fir_state_ch1,
-  		  FREQ_FIR_BLOCK_SIZE) != ARM_MATH_SUCCESS) {
-    	Error_Handler();
-  }
   if(adc_Init() != ADC_OK) Error_Handler();
   /* USER CODE END 2 */
 
@@ -186,45 +178,39 @@ int main(void)
 			float32_t voltage = (float32_t)buff->samples_ch0[i] * (ADC_VREF / ADC_COUNTS_24BIT);// * ADC_DIVIDER_SCALE;
 			float32_t current = (float32_t)buff->samples_ch1[i] * (ADC_VREF / ADC_COUNTS_24BIT);// * ADC_DIVIDER_SCALE;
 			data_pack.data[i] = voltage;
-			//fir_in_ch0[i] = voltage;
-			//ch0_fft_in[i] = voltage;// * hamming_window[i];
+			fir_in_ch0[i] = voltage;
+			ch0_fft_in[i] = voltage;// * hamming_window[i];
 			voltage_rms_buff[i] = voltage * voltage;
-			//fir_in_ch1[i] = current;
-			//ch1_fft_in[i] = current;// * hamming_window[i];
+			fir_in_ch1[i] = current;
+			ch1_fft_in[i] = current;// * hamming_window[i];
 			current_rms_buff[i] = current * current;
 			active_power += voltage * current;
 			reactive_power += data_pack.data[(i - 40u)] * current;
 		}
 		buff->locked = 0u;
+
+		// Data transmission over UART
 		if(uart_busy == 0u) {
 			uart_busy = 1u;
 			(void)HAL_UART_Transmit_DMA(&huart1, (uint8_t*)&data_pack, sizeof(data_pack));
 			//(void)HAL_UART_Transmit_DMA(&huart1, (uint8_t*)fir_in_ch0, sizeof(fir_in_ch0));
 		}
-		// Power calulations
+
+		// Power calculations
 		active_power = (1/1024) * active_power;
 		reactive_power = (1/1024) * reactive_power;
 		apparent_power = active_power * active_power  + reactive_power * reactive_power;
 
-		// RMS calulations
+		// RMS calculations
 		float32_t voltage_srms = 0.0f, current_srms = 0.0f;
 		arm_mean_f32(voltage_rms_buff, FREQ_FIR_BLOCK_SIZE, &voltage_srms);
 		arm_mean_f32(current_rms_buff, FREQ_FIR_BLOCK_SIZE, &current_srms);
 		(void)arm_sqrt_f32(voltage_srms, &voltage_rms);
 		(void)arm_sqrt_f32(current_srms, &current_rms);
 
-		// Decimation with fir filter
-		//arm_fir_decimate_f32(&FreqEstFir_ch0, fir_in_ch0, fir_out_ch0, FREQ_FIR_BLOCK_SIZE);
-		//arm_fir_decimate_f32(&FreqEstFir_ch1, fir_in_ch1, fir_out_ch1, FREQ_FIR_BLOCK_SIZE);
-
 		// FFT
-		//arm_rfft_fast_f32(&fft0, ch0_fft_in, ch0_fft_out, 0u);
-		//arm_rfft_fast_f32(&fft1, ch1_fft_in, ch1_fft_out, 0u);
-
-		/*if(uart_busy == 0u) {
-			uart_busy = 1u;
-			(void)HAL_UART_Transmit_DMA(&huart1, (uint8_t*)ch0_fft_out, sizeof(ch0_fft_out));
-		}*/
+		arm_rfft_fast_f32(&fft0, ch0_fft_in, ch0_fft_out, 0u);
+		arm_rfft_fast_f32(&fft1, ch1_fft_in, ch1_fft_out, 0u);
 
 		(void)BSP_LED_Off(LED2);
 	  }

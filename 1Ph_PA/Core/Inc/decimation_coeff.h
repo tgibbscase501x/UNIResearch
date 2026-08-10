@@ -15,11 +15,11 @@
 #define FREQ_FIR_BLOCK_SIZE    1024u
 #define FREQ_FIR_OUT_SIZE      (FREQ_FIR_BLOCK_SIZE / FREQ_DECIM_FACTOR)
 
-arm_fir_decimate_instance_f32 FreqEstFir_ch0;
-arm_fir_decimate_instance_f32 FreqEstFir_ch1;
+//%arm_fir_decimate_instance_f32 FreqEstFir_ch0;
+//arm_fir_decimate_instance_f32 FreqEstFir_ch1;
 
-static float32_t freq_fir_state_ch0[FREQ_FIR_NUM_TAPS + FREQ_FIR_BLOCK_SIZE - 1u];
-static float32_t freq_fir_state_ch1[FREQ_FIR_NUM_TAPS + FREQ_FIR_BLOCK_SIZE - 1u];
+//static float32_t freq_fir_state_ch0[FREQ_FIR_NUM_TAPS + FREQ_FIR_BLOCK_SIZE - 1u];
+//static float32_t freq_fir_state_ch1[FREQ_FIR_NUM_TAPS + FREQ_FIR_BLOCK_SIZE - 1u];
 
 const float32_t freq_fir_coeffs[FREQ_FIR_NUM_TAPS] = {
 	-4.367152453420790e-04f, 1.176250160122660e-04f, 1.243375282387160e-04f, 1.431834628128610e-04f,
