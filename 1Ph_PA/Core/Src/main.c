@@ -193,6 +193,7 @@ int main(void)
 			//ch1_fft_in[i] = current;// * hamming_window[i];
 			current_rms_buff[i] = current * current;
 			active_power += voltage * current;
+			reactive_power += data_pack.data[(i - 40u)] * current;
 		}
 		buff->locked = 0u;
 		if(uart_busy == 0u) {
@@ -202,7 +203,7 @@ int main(void)
 		}
 		// Power calulations
 		active_power = (1/1024) * active_power;
-		reactive_power = (1/1024) * 0.0f;
+		reactive_power = (1/1024) * reactive_power;
 		apparent_power = active_power * active_power  + reactive_power * reactive_power;
 
 		// RMS calulations
