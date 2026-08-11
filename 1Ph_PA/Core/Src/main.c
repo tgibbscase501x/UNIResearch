@@ -18,6 +18,7 @@
 /* USER CODE END Header */
 /* Includes ------------------------------------------------------------------*/
 #include "main.h"
+#include "usb_device.h"
 
 /* Private includes ----------------------------------------------------------*/
 /* USER CODE BEGIN Includes */
@@ -36,7 +37,8 @@ typedef struct {
 
 typedef struct {
 	uint32_t header;
-	float32_t data[FREQ_FIR_BLOCK_SIZE];
+	float32_t data_ch0[FREQ_FIR_BLOCK_SIZE];
+	float32_t data_ch1[FREQ_FIR_BLOCK_SIZE];
 } Packet_t;
 
 typedef enum {
@@ -52,8 +54,9 @@ typedef enum {
 /* USER CODE BEGIN PD */
 #define DIVIDER_SCALE		401.399f
 #define ADC_COUNTS_24BIT 	8388608.0f
-#define VREF				1.2f
+#define VREF					1.2f
 #define ADC_PACKET_SIZE		12u
+#define ADC_SCALE 			(ADC_VREF / ADC_COUNTS_24BIT)
 
 #define PACKET_HEADER 		0xA55AC33Cu
 /* USER CODE END PD */
@@ -85,19 +88,19 @@ SAMPLE_Buffer_t *volatile read_buff = &buff0, *volatile write_buff = &buff1;
 
 uint8_t spi_rx_buff[ADC_PACKET_SIZE] = {0u}, spi_tx_buff[ADC_PACKET_SIZE] = {0u};
 
-float32_t fir_in_ch0[FREQ_FIR_BLOCK_SIZE] = {0.0f}, fir_in_ch1[FREQ_FIR_BLOCK_SIZE] = {0.0f};
-float32_t fir_out_ch0[FREQ_FIR_OUT_SIZE] = {0.0f}, fir_out_ch1[FREQ_FIR_OUT_SIZE] = {0.0f};
-float32_t ch0_fft_in[FREQ_FIR_BLOCK_SIZE] = {0.0f}, ch1_fft_in[FREQ_FIR_BLOCK_SIZE] = {0.0f};
-float32_t ch0_fft_out[FREQ_FIR_BLOCK_SIZE] = {0.0f}, ch1_fft_out[FREQ_FIR_BLOCK_SIZE] = {0.0f};
+//float32_t fir_in_ch0[FREQ_FIR_BLOCK_SIZE] = {0.0f}, fir_in_ch1[FREQ_FIR_BLOCK_SIZE] = {0.0f};
+//float32_t fir_out_ch0[FREQ_FIR_OUT_SIZE] = {0.0f}, fir_out_ch1[FREQ_FIR_OUT_SIZE] = {0.0f};
+//float32_t ch0_fft_in[FREQ_FIR_BLOCK_SIZE] = {0.0f}, ch1_fft_in[FREQ_FIR_BLOCK_SIZE] = {0.0f};
+//float32_t ch0_fft_out[FREQ_FIR_BLOCK_SIZE] = {0.0f}, ch1_fft_out[FREQ_FIR_BLOCK_SIZE] = {0.0f};
 
-float32_t voltage_rms_buff[FREQ_FIR_BLOCK_SIZE] = {0.0f}, current_rms_buff[FREQ_FIR_BLOCK_SIZE] = {0.0f};
-float32_t voltage_rms = 0.0f, current_rms = 0.0f;
-float32_t active_power = 0.0f, reactive_power = 0.0f, apparent_power = 0.0f;
+float32_t voltage_rms_buff = 0.0f, current_rms_buff = 0.0f, voltage_rms = 0.0f, current_rms = 0.0f;
+//float32_t active_power = 0.0f, reactive_power = 0.0f, apparent_power = 0.0f;
 arm_rfft_fast_instance_f32 fft0, fft1;
 
 Packet_t data_pack = {
 	.header = PACKET_HEADER,
-	.data = {0.0f}
+	.data_ch0 = {0.0f},
+	.data_ch1 = {0.0f}
 };
 
 /* USER CODE END PV */
@@ -151,9 +154,10 @@ int main(void)
   MX_SPI2_Init();
   MX_TIM17_Init();
   MX_USART1_UART_Init();
+  MX_USB_Device_Init();
   /* USER CODE BEGIN 2 */
-  if(arm_rfft_fast_init_f32(&fft0, FREQ_FIR_BLOCK_SIZE) != ARM_MATH_SUCCESS) Error_Handler();
-  if(arm_rfft_fast_init_f32(&fft1, FREQ_FIR_BLOCK_SIZE) != ARM_MATH_SUCCESS) Error_Handler();
+  //if(arm_rfft_fast_init_f32(&fft0, FREQ_FIR_BLOCK_SIZE) != ARM_MATH_SUCCESS) Error_Handler();
+  //if(arm_rfft_fast_init_f32(&fft1, FREQ_FIR_BLOCK_SIZE) != ARM_MATH_SUCCESS) Error_Handler();
   if(adc_Init() != ADC_OK) Error_Handler();
   /* USER CODE END 2 */
 
@@ -167,51 +171,48 @@ int main(void)
 
 	  if(buff_ready == 1u) {
 		(void)BSP_LED_On(LED2);
-		// Buffer snapshot disable interrupts to prevent corruption
-		__disable_irq();
+		__disable_irq(); // Buffer snapshot disable interrupts to prevent corruption
 		buff_ready = 0u;
 		SAMPLE_Buffer_t *buff = read_buff;
 		read_buff->locked = 1u;
 		__enable_irq();
 
 		for(uint16_t i = 0u; i < FREQ_FIR_BLOCK_SIZE; i++) {
-			float32_t voltage = (float32_t)buff->samples_ch0[i] * (ADC_VREF / ADC_COUNTS_24BIT);// * ADC_DIVIDER_SCALE;
-			float32_t current = (float32_t)buff->samples_ch1[i] * (ADC_VREF / ADC_COUNTS_24BIT);// * ADC_DIVIDER_SCALE;
-			data_pack.data[i] = voltage;
-			fir_in_ch0[i] = voltage;
-			ch0_fft_in[i] = voltage;// * hamming_window[i];
-			voltage_rms_buff[i] = voltage * voltage;
-			fir_in_ch1[i] = current;
-			ch1_fft_in[i] = current;// * hamming_window[i];
-			current_rms_buff[i] = current * current;
-			active_power += voltage * current;
-			reactive_power += data_pack.data[(i - 40u)] * current;
+			float32_t voltage = (float32_t)buff->samples_ch0[i] * ADC_SCALE;// * ADC_DIVIDER_SCALE;
+			float32_t current = (float32_t)buff->samples_ch1[i] * ADC_SCALE;// * ADC_DIVIDER_SCALE;
+			data_pack.data_ch0[i] = voltage;
+			data_pack.data_ch1[i] = current;
+			//fir_in_ch0[i] = voltage;
+			//ch0_fft_in[i] = voltage;// * hamming_window[i];
+			voltage_rms_buff += voltage * voltage;
+			//fir_in_ch1[i] = current;
+			//ch1_fft_in[i] = current;// * hamming_window[i];
+			current_rms_buff += current * current;
+			//active_power += voltage * current;
+			//if(i > 40u) reactive_power += data_pack.data[(i - 40u)] * current;
 		}
 		buff->locked = 0u;
+
+		// Power calculations
+		//active_power = (1/1024) * active_power;
+		//reactive_power = (1/1024) * reactive_power;
+		//apparent_power = active_power * active_power  + reactive_power * reactive_power;
+
+		// RMS calculations
+		voltage_rms_buff = voltage_rms_buff / (float32_t)FREQ_FIR_BLOCK_SIZE;
+		current_rms_buff = current_rms_buff / (float32_t)FREQ_FIR_BLOCK_SIZE;
+		(void)arm_sqrt_f32(voltage_rms_buff, &voltage_rms);
+		(void)arm_sqrt_f32(current_rms_buff, &current_rms);
+
+		// FFT
+		//arm_rfft_fast_f32(&fft0, ch0_fft_in, ch0_fft_out, 0u);
+		//arm_rfft_fast_f32(&fft1, ch1_fft_in, ch1_fft_out, 0u);
 
 		// Data transmission over UART
 		if(uart_busy == 0u) {
 			uart_busy = 1u;
 			(void)HAL_UART_Transmit_DMA(&huart1, (uint8_t*)&data_pack, sizeof(data_pack));
-			//(void)HAL_UART_Transmit_DMA(&huart1, (uint8_t*)fir_in_ch0, sizeof(fir_in_ch0));
 		}
-
-		// Power calculations
-		active_power = (1/1024) * active_power;
-		reactive_power = (1/1024) * reactive_power;
-		apparent_power = active_power * active_power  + reactive_power * reactive_power;
-
-		// RMS calculations
-		float32_t voltage_srms = 0.0f, current_srms = 0.0f;
-		arm_mean_f32(voltage_rms_buff, FREQ_FIR_BLOCK_SIZE, &voltage_srms);
-		arm_mean_f32(current_rms_buff, FREQ_FIR_BLOCK_SIZE, &current_srms);
-		(void)arm_sqrt_f32(voltage_srms, &voltage_rms);
-		(void)arm_sqrt_f32(current_srms, &current_rms);
-
-		// FFT
-		arm_rfft_fast_f32(&fft0, ch0_fft_in, ch0_fft_out, 0u);
-		arm_rfft_fast_f32(&fft1, ch1_fft_in, ch1_fft_out, 0u);
-
 		(void)BSP_LED_Off(LED2);
 	  }
     /* USER CODE END WHILE */
@@ -237,8 +238,9 @@ void SystemClock_Config(void)
   /** Initializes the RCC Oscillators according to the specified parameters
   * in the RCC_OscInitTypeDef structure.
   */
-  RCC_OscInitStruct.OscillatorType = RCC_OSCILLATORTYPE_HSE;
+  RCC_OscInitStruct.OscillatorType = RCC_OSCILLATORTYPE_HSI48|RCC_OSCILLATORTYPE_HSE;
   RCC_OscInitStruct.HSEState = RCC_HSE_ON;
+  RCC_OscInitStruct.HSI48State = RCC_HSI48_ON;
   RCC_OscInitStruct.PLL.PLLState = RCC_PLL_ON;
   RCC_OscInitStruct.PLL.PLLSource = RCC_PLLSOURCE_HSE;
   RCC_OscInitStruct.PLL.PLLM = RCC_PLLM_DIV6;

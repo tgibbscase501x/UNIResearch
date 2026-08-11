@@ -12,7 +12,7 @@
 
 #define FREQ_DECIM_FACTOR      16u
 #define FREQ_FIR_NUM_TAPS      218u
-#define FREQ_FIR_BLOCK_SIZE    1024u
+#define FREQ_FIR_BLOCK_SIZE    512u
 #define FREQ_FIR_OUT_SIZE      (FREQ_FIR_BLOCK_SIZE / FREQ_DECIM_FACTOR)
 
 //%arm_fir_decimate_instance_f32 FreqEstFir_ch0;

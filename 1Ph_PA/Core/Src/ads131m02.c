@@ -85,7 +85,7 @@ ADC_Status_t adc_Init(void) {
 	adc_status = adc_WriteReg(ADS131M02_REGADR_CH0_CFG, 0x0000u); //0x0000u
 	if(adc_status != ADC_OK) return adc_status;
 
-	adc_status = adc_WriteReg(ADS131M02_REGADR_CH1_CFG, 0x0001u);
+	adc_status = adc_WriteReg(ADS131M02_REGADR_CH1_CFG, 0x0000u);
 	if(adc_status != ADC_OK) return adc_status;
 
 	// Configure DC block filter
