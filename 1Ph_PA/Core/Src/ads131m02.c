@@ -96,7 +96,7 @@ ADC_Status_t adc_Init(void) {
 	adc_status = adc_WriteReg(ADS131M02_REGADR_MODE, 0x0111u);
 	if(adc_status != ADC_OK) return adc_status;
 
-	adc_status = adc_WriteReg(ADS131M02_REGADR_CLOCK, 0x030au); // Enable all channels and keep all other settings default
+	adc_status = adc_WriteReg(ADS131M02_REGADR_CLOCK, 0x0306u); // Enable all channels and keep all other settings default 8ksps = 0x030au, 16ksps = 0x0306
 	if(adc_status != ADC_OK) return adc_status;
 
 	adc_status = adc_Flush();

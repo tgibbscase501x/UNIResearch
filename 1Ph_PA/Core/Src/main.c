@@ -22,6 +22,7 @@
 
 /* Private includes ----------------------------------------------------------*/
 /* USER CODE BEGIN Includes */
+#include "usbd_cdc_if.h"
 #include "arm_math.h"
 #include "ads131m02.h"
 #include "decimation_coeff.h"
@@ -100,7 +101,7 @@ arm_rfft_fast_instance_f32 fft0, fft1;
 Packet_t data_pack = {
 	.header = PACKET_HEADER,
 	.data_ch0 = {0.0f},
-	.data_ch1 = {0.0f}
+	//.data_ch1 = {0.0f}
 };
 
 /* USER CODE END PV */
@@ -209,10 +210,11 @@ int main(void)
 		//arm_rfft_fast_f32(&fft1, ch1_fft_in, ch1_fft_out, 0u);
 
 		// Data transmission over UART
-		if(uart_busy == 0u) {
-			uart_busy = 1u;
-			(void)HAL_UART_Transmit_DMA(&huart1, (uint8_t*)&data_pack, sizeof(data_pack));
-		}
+		//if(uart_busy == 0u) {
+		//	uart_busy = 1u;
+			//(void)HAL_UART_Transmit_DMA(&huart1, (uint8_t*)&data_pack, sizeof(data_pack));
+			CDC_Transmit_FS((uint8_t*)&data_pack, sizeof(data_pack)); // Transmit data over USB
+		//}
 		(void)BSP_LED_Off(LED2);
 	  }
     /* USER CODE END WHILE */
