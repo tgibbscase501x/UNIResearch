@@ -75,7 +75,8 @@ static ADC_Status_t adc_Flush(void) {
 	return ADC_OK;
 }
 
-ADC_Status_t adc_Init(int32_t offset0, int32_t offset1) {
+
+ADC_Status_t adc_Init(int32_t offset0, int32_t offset1, uint32_t gain0, uint32_t gain1) {
 	if(HAL_TIM_PWM_Start(&htim17, TIM_CHANNEL_1) != HAL_OK) return ADC_ERROR_TIMER; // Start timer that supplys ADC clock @ around 8 MHz
 	adc_Reset(); // Reset and start clock
 
@@ -88,13 +89,13 @@ ADC_Status_t adc_Init(int32_t offset0, int32_t offset1) {
 	adc_status = adc_WriteReg(ADS131M02_REGADR_CH1_CFG, 0x0000u);
 	if(adc_status != ADC_OK) return adc_status;
 
-	// Configure DC block filter
-	adc_status = adc_WriteReg(ADS131M02_REGADR_THRSHLDLSB, 0x0009u);
-	if(adc_status != ADC_OK) return adc_status;
-
 	// Set pulse of drdy
 	adc_status = adc_WriteReg(ADS131M02_REGADR_MODE, 0x0111u);
 	if(adc_status != ADC_OK) return adc_status;
+
+	// Config DC block filter
+	//adc_status = adc_WriteReg(ADS131M02_REGADR_THRSHLDLSB, 0x0005u);
+	//if(adc_status != ADC_OK) return adc_status;
 
 	// Offset Calibration ch 0
 	uint32_t offset = (uint32_t)offset0 & 0x00ffffffu;
@@ -114,9 +115,21 @@ ADC_Status_t adc_Init(int32_t offset0, int32_t offset1) {
 	adc_status = adc_WriteReg(ADS131M02_REGADR_CH1_OCALLSB, lsb);
 	if(adc_status != ADC_OK) return adc_status;
 
-	// Config DC block filter
-	//adc_status = adc_WriteReg(ADS131M02_REGADR_THRSHLDLSB, 0x0005u);
-	//if(adc_status != ADC_OK) return adc_status;
+	/*uint32_t gain = (uint32_t)gain0 & 0xffffffu;
+	msb = (uint16_t)((gain >> 8u) & 0xffffu);
+	lsb = (uint16_t)((gain & 0xffu) << 8u);
+	adc_status = adc_WriteReg(ADS131M02_REGADR_CH0_GCALMSB, msb);
+	if(adc_status != ADC_OK) return adc_status;
+	adc_status = adc_WriteReg(ADS131M02_REGADR_CH0_GCALLSB, lsb);
+	if(adc_status != ADC_OK) return adc_status;
+
+	gain = (uint32_t)gain1 & 0xffffffu;
+	msb = (uint16_t)((gain >> 8u) & 0xffffu);
+	lsb = (uint16_t)((gain & 0xffu) << 8u);
+	adc_status = adc_WriteReg(ADS131M02_REGADR_CH1_GCALMSB, msb);
+	if(adc_status != ADC_OK) return adc_status;
+	adc_status = adc_WriteReg(ADS131M02_REGADR_CH1_GCALLSB, lsb);
+	if(adc_status != ADC_OK) return adc_status;*/
 
 	adc_status = adc_WriteReg(ADS131M02_REGADR_CLOCK, 0x0306u); // Enable all channels and keep all other settings default 8ksps = 0x030au, 16ksps = 0x0306
 	if(adc_status != ADC_OK) return adc_status;

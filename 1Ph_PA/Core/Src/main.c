@@ -75,9 +75,6 @@ DMA_HandleTypeDef hdma_spi2_tx;
 
 TIM_HandleTypeDef htim17;
 
-UART_HandleTypeDef huart1;
-DMA_HandleTypeDef hdma_usart1_tx;
-
 /* USER CODE BEGIN PV */
 volatile uint8_t adc_stream_enabled = 0u, uart_busy = 0u, buff_ready = 0u, spi_busy = 0u;
 volatile uint16_t samp_cnt = 0u;
@@ -114,7 +111,6 @@ static void MX_GPIO_Init(void);
 static void MX_DMA_Init(void);
 static void MX_SPI2_Init(void);
 static void MX_TIM17_Init(void);
-static void MX_USART1_UART_Init(void);
 /* USER CODE BEGIN PFP */
 
 /* USER CODE END PFP */
@@ -156,12 +152,12 @@ int main(void)
   MX_DMA_Init();
   MX_SPI2_Init();
   MX_TIM17_Init();
-  MX_USART1_UART_Init();
   MX_USB_Device_Init();
   /* USER CODE BEGIN 2 */
   //if(arm_rfft_fast_init_f32(&fft0, FREQ_FIR_BLOCK_SIZE) != ARM_MATH_SUCCESS) Error_Handler();
   //if(arm_rfft_fast_init_f32(&fft1, FREQ_FIR_BLOCK_SIZE) != ARM_MATH_SUCCESS) Error_Handler();
-  if(adc_Init(-2410, 1900) != ADC_OK) Error_Handler(); // -2410, 1900
+  if(adc_Init(-2400, 1895, 0x80000000, 0x80000000) != ADC_OK) Error_Handler(); // -2410, 1900
+  //-2400, 1895
   /* USER CODE END 2 */
 
   /* Initialize led */
@@ -215,12 +211,7 @@ int main(void)
 		//arm_rfft_fast_f32(&fft0, ch0_fft_in, ch0_fft_out, 0u);
 		//arm_rfft_fast_f32(&fft1, ch1_fft_in, ch1_fft_out, 0u);
 
-		// Data transmission over UART
-		//if(uart_busy == 0u) {
-		//	uart_busy = 1u;
-			//(void)HAL_UART_Transmit_DMA(&huart1, (uint8_t*)&data_pack, sizeof(data_pack));
-			CDC_Transmit_FS((uint8_t*)&data_pack, sizeof(data_pack)); // Transmit data over USB
-		//}
+		CDC_Transmit_FS((uint8_t*)&data_pack, sizeof(data_pack)); // Transmit data over USB
 		(void)BSP_LED_Off(LED2);
 	  }
     /* USER CODE END WHILE */
@@ -381,54 +372,6 @@ static void MX_TIM17_Init(void)
 }
 
 /**
-  * @brief USART1 Initialization Function
-  * @param None
-  * @retval None
-  */
-static void MX_USART1_UART_Init(void)
-{
-
-  /* USER CODE BEGIN USART1_Init 0 */
-
-  /* USER CODE END USART1_Init 0 */
-
-  /* USER CODE BEGIN USART1_Init 1 */
-
-  /* USER CODE END USART1_Init 1 */
-  huart1.Instance = USART1;
-  huart1.Init.BaudRate = 3000000;
-  huart1.Init.WordLength = UART_WORDLENGTH_8B;
-  huart1.Init.StopBits = UART_STOPBITS_1;
-  huart1.Init.Parity = UART_PARITY_NONE;
-  huart1.Init.Mode = UART_MODE_TX;
-  huart1.Init.HwFlowCtl = UART_HWCONTROL_NONE;
-  huart1.Init.OverSampling = UART_OVERSAMPLING_16;
-  huart1.Init.OneBitSampling = UART_ONE_BIT_SAMPLE_DISABLE;
-  huart1.Init.ClockPrescaler = UART_PRESCALER_DIV1;
-  huart1.AdvancedInit.AdvFeatureInit = UART_ADVFEATURE_NO_INIT;
-  if (HAL_UART_Init(&huart1) != HAL_OK)
-  {
-    Error_Handler();
-  }
-  if (HAL_UARTEx_SetTxFifoThreshold(&huart1, UART_TXFIFO_THRESHOLD_1_8) != HAL_OK)
-  {
-    Error_Handler();
-  }
-  if (HAL_UARTEx_SetRxFifoThreshold(&huart1, UART_RXFIFO_THRESHOLD_1_8) != HAL_OK)
-  {
-    Error_Handler();
-  }
-  if (HAL_UARTEx_DisableFifoMode(&huart1) != HAL_OK)
-  {
-    Error_Handler();
-  }
-  /* USER CODE BEGIN USART1_Init 2 */
-
-  /* USER CODE END USART1_Init 2 */
-
-}
-
-/**
   * Enable DMA controller clock
   */
 static void MX_DMA_Init(void)
@@ -439,9 +382,6 @@ static void MX_DMA_Init(void)
   __HAL_RCC_DMA1_CLK_ENABLE();
 
   /* DMA interrupt init */
-  /* DMA1_Channel1_IRQn interrupt configuration */
-  HAL_NVIC_SetPriority(DMA1_Channel1_IRQn, 0, 0);
-  HAL_NVIC_EnableIRQ(DMA1_Channel1_IRQn);
   /* DMA1_Channel2_IRQn interrupt configuration */
   HAL_NVIC_SetPriority(DMA1_Channel2_IRQn, 0, 0);
   HAL_NVIC_EnableIRQ(DMA1_Channel2_IRQn);
@@ -516,17 +456,6 @@ void HAL_GPIO_EXTI_Callback(uint16_t GPIO_Pin) {
 		}
 	}
 }
-
-/*void HAL_UART_TxCpltCallback(UART_HandleTypeDef *huart) {
-	if(huart->Instance == USART1) uart_busy = 0u;
-}
-
-void HAL_UART_ErrorCallback(UART_HandleTypeDef *huart) {
-	if(huart->Instance == USART1) {
-		uart_busy = 0u;
-		errors |= ERROR_UART;
-	}
-}*/
 
 void HAL_SPI_TxRxCpltCallback(SPI_HandleTypeDef *hspi) {
 	if(hspi->Instance == SPI2) {
