@@ -29,8 +29,8 @@
 #define ADS131M02_REGADR_CLOCK 			0x03u
 #define ADS131M02_REGADR_GAIN 			0x04u
 #define ADS131M02_REGADR_CFG 			0x06u
-#define ADS131M02_REGADR_THRSHLDMSB 		0x06u
-#define ADS131M02_REGADR_THRSHLDLSB 		0x06u
+#define ADS131M02_REGADR_THRSHLDMSB 		0x07u
+#define ADS131M02_REGADR_THRSHLDLSB 		0x08u
 
 // Channel config addresses
 // Ch 0
@@ -70,7 +70,7 @@ typedef struct {
 	uint16_t crc;
 } ADC_Results_t;
 
-ADC_Status_t adc_Init(void);
+ADC_Status_t adc_Init(int32_t offset0, int32_t offset1);
 //ADC_Status_t adc_ReadValues(ADC_Results_t *results);
 ADC_Status_t adc_ReadValues_DMA(uint8_t *tx_buffer, uint8_t *rx_buffer);
 #endif /* INC_ADS131M02_H_ */

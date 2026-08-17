@@ -94,6 +94,8 @@ uint8_t spi_rx_buff[ADC_PACKET_SIZE] = {0u}, spi_tx_buff[ADC_PACKET_SIZE] = {0u}
 //float32_t ch0_fft_in[FREQ_FIR_BLOCK_SIZE] = {0.0f}, ch1_fft_in[FREQ_FIR_BLOCK_SIZE] = {0.0f};
 //float32_t ch0_fft_out[FREQ_FIR_BLOCK_SIZE] = {0.0f}, ch1_fft_out[FREQ_FIR_BLOCK_SIZE] = {0.0f};
 
+int64_t total_offset0 = 0, total_offset1 = 0;
+
 float32_t voltage_rms_buff = 0.0f, current_rms_buff = 0.0f, voltage_rms = 0.0f, current_rms = 0.0f;
 //float32_t active_power = 0.0f, reactive_power = 0.0f, apparent_power = 0.0f;
 arm_rfft_fast_instance_f32 fft0, fft1;
@@ -101,7 +103,7 @@ arm_rfft_fast_instance_f32 fft0, fft1;
 Packet_t data_pack = {
 	.header = PACKET_HEADER,
 	.data_ch0 = {0.0f},
-	//.data_ch1 = {0.0f}
+	.data_ch1 = {0.0f}
 };
 
 /* USER CODE END PV */
@@ -159,7 +161,7 @@ int main(void)
   /* USER CODE BEGIN 2 */
   //if(arm_rfft_fast_init_f32(&fft0, FREQ_FIR_BLOCK_SIZE) != ARM_MATH_SUCCESS) Error_Handler();
   //if(arm_rfft_fast_init_f32(&fft1, FREQ_FIR_BLOCK_SIZE) != ARM_MATH_SUCCESS) Error_Handler();
-  if(adc_Init() != ADC_OK) Error_Handler();
+  if(adc_Init(-2410, 1900) != ADC_OK) Error_Handler(); // -2410, 1900
   /* USER CODE END 2 */
 
   /* Initialize led */
@@ -181,6 +183,8 @@ int main(void)
 		for(uint16_t i = 0u; i < FREQ_FIR_BLOCK_SIZE; i++) {
 			float32_t voltage = (float32_t)buff->samples_ch0[i] * ADC_SCALE;// * ADC_DIVIDER_SCALE;
 			float32_t current = (float32_t)buff->samples_ch1[i] * ADC_SCALE;// * ADC_DIVIDER_SCALE;
+			total_offset0 += buff->samples_ch0[i];
+			total_offset1 += buff->samples_ch1[i];
 			data_pack.data_ch0[i] = voltage;
 			data_pack.data_ch1[i] = current;
 			//fir_in_ch0[i] = voltage;
@@ -200,6 +204,8 @@ int main(void)
 		//apparent_power = active_power * active_power  + reactive_power * reactive_power;
 
 		// RMS calculations
+		total_offset0 = total_offset0 / FREQ_FIR_BLOCK_SIZE;
+		total_offset1 = total_offset1 / FREQ_FIR_BLOCK_SIZE;
 		voltage_rms_buff = voltage_rms_buff / (float32_t)FREQ_FIR_BLOCK_SIZE;
 		current_rms_buff = current_rms_buff / (float32_t)FREQ_FIR_BLOCK_SIZE;
 		(void)arm_sqrt_f32(voltage_rms_buff, &voltage_rms);
@@ -511,7 +517,7 @@ void HAL_GPIO_EXTI_Callback(uint16_t GPIO_Pin) {
 	}
 }
 
-void HAL_UART_TxCpltCallback(UART_HandleTypeDef *huart) {
+/*void HAL_UART_TxCpltCallback(UART_HandleTypeDef *huart) {
 	if(huart->Instance == USART1) uart_busy = 0u;
 }
 
@@ -520,7 +526,7 @@ void HAL_UART_ErrorCallback(UART_HandleTypeDef *huart) {
 		uart_busy = 0u;
 		errors |= ERROR_UART;
 	}
-}
+}*/
 
 void HAL_SPI_TxRxCpltCallback(SPI_HandleTypeDef *hspi) {
 	if(hspi->Instance == SPI2) {
