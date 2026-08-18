@@ -79,23 +79,20 @@ TIM_HandleTypeDef htim17;
 volatile uint8_t adc_stream_enabled = 0u, uart_busy = 0u, buff_ready = 0u, spi_busy = 0u;
 volatile uint16_t samp_cnt = 0u;
 
-uint8_t errors = ERROR_NONE;
+uint8_t errors = ERROR_NONE, zero_armed = 0u;
 
 SAMPLE_Buffer_t buff0, buff1;
 SAMPLE_Buffer_t *volatile read_buff = &buff0, *volatile write_buff = &buff1;
 
 uint8_t spi_rx_buff[ADC_PACKET_SIZE] = {0u}, spi_tx_buff[ADC_PACKET_SIZE] = {0u};
 
-//float32_t fir_in_ch0[FREQ_FIR_BLOCK_SIZE] = {0.0f}, fir_in_ch1[FREQ_FIR_BLOCK_SIZE] = {0.0f};
-//float32_t fir_out_ch0[FREQ_FIR_OUT_SIZE] = {0.0f}, fir_out_ch1[FREQ_FIR_OUT_SIZE] = {0.0f};
-//float32_t ch0_fft_in[FREQ_FIR_BLOCK_SIZE] = {0.0f}, ch1_fft_in[FREQ_FIR_BLOCK_SIZE] = {0.0f};
-//float32_t ch0_fft_out[FREQ_FIR_BLOCK_SIZE] = {0.0f}, ch1_fft_out[FREQ_FIR_BLOCK_SIZE] = {0.0f};
-
-int64_t total_offset0 = 0, total_offset1 = 0;
+//int64_t total_offset0 = 0, total_offset1 = 0;
+uint32_t start_sample = 0u, sample_count = 0u, period = 0u;
 
 float32_t voltage_rms_buff = 0.0f, current_rms_buff = 0.0f, voltage_rms = 0.0f, current_rms = 0.0f;
-//float32_t active_power = 0.0f, reactive_power = 0.0f, apparent_power = 0.0f;
-arm_rfft_fast_instance_f32 fft0, fft1;
+float32_t active_power = 0.0f, reactive_power = 0.0f, apparent_power = 0.0f;
+
+float32_t freq = 0.0f;
 
 Packet_t data_pack = {
 	.header = PACKET_HEADER,
@@ -154,10 +151,7 @@ int main(void)
   MX_TIM17_Init();
   MX_USB_Device_Init();
   /* USER CODE BEGIN 2 */
-  //if(arm_rfft_fast_init_f32(&fft0, FREQ_FIR_BLOCK_SIZE) != ARM_MATH_SUCCESS) Error_Handler();
-  //if(arm_rfft_fast_init_f32(&fft1, FREQ_FIR_BLOCK_SIZE) != ARM_MATH_SUCCESS) Error_Handler();
   if(adc_Init(-2400, 1895, 0x80000000, 0x80000000) != ADC_OK) Error_Handler(); // -2410, 1900
-  //-2400, 1895
   /* USER CODE END 2 */
 
   /* Initialize led */
@@ -175,41 +169,49 @@ int main(void)
 		SAMPLE_Buffer_t *buff = read_buff;
 		read_buff->locked = 1u;
 		__enable_irq();
-
 		for(uint16_t i = 0u; i < FREQ_FIR_BLOCK_SIZE; i++) {
 			float32_t voltage = (float32_t)buff->samples_ch0[i] * ADC_SCALE;// * ADC_DIVIDER_SCALE;
 			float32_t current = (float32_t)buff->samples_ch1[i] * ADC_SCALE;// * ADC_DIVIDER_SCALE;
-			total_offset0 += buff->samples_ch0[i];
-			total_offset1 += buff->samples_ch1[i];
+			//total_offset0 += buff->samples_ch0[i];
+			//total_offset1 += buff->samples_ch1[i];
 			data_pack.data_ch0[i] = voltage;
 			data_pack.data_ch1[i] = current;
-			//fir_in_ch0[i] = voltage;
-			//ch0_fft_in[i] = voltage;// * hamming_window[i];
 			voltage_rms_buff += voltage * voltage;
-			//fir_in_ch1[i] = current;
-			//ch1_fft_in[i] = current;// * hamming_window[i];
 			current_rms_buff += current * current;
-			//active_power += voltage * current;
+			active_power += voltage * current;
 			//if(i > 40u) reactive_power += data_pack.data[(i - 40u)] * current;
+
+			// Zero crossing detector for frequency calculation
+			if(voltage < -0.001f) {
+				zero_armed = 1u;
+			}
+			else if((zero_armed != 0u) && (voltage > 0.001f)) {
+				if(start_sample != 0u) {
+					float32_t prev_voltage = data_pack.data_ch0[i-1];
+					float32_t a = -prev_voltage / (voltage - prev_voltage);
+					period = sample_count - start_sample;
+					float32_t interpolated = (float32_t)period + a;
+					freq = 15811.0f / interpolated;
+				}
+				start_sample = sample_count;
+				zero_armed = 0u;
+			}
+			sample_count++;
 		}
 		buff->locked = 0u;
 
 		// Power calculations
-		//active_power = (1/1024) * active_power;
+		active_power = (1/512) * active_power;
 		//reactive_power = (1/1024) * reactive_power;
 		//apparent_power = active_power * active_power  + reactive_power * reactive_power;
 
 		// RMS calculations
-		total_offset0 = total_offset0 / FREQ_FIR_BLOCK_SIZE;
-		total_offset1 = total_offset1 / FREQ_FIR_BLOCK_SIZE;
+		//total_offset0 = total_offset0 / FREQ_FIR_BLOCK_SIZE;
+		//total_offset1 = total_offset1 / FREQ_FIR_BLOCK_SIZE;
 		voltage_rms_buff = voltage_rms_buff / (float32_t)FREQ_FIR_BLOCK_SIZE;
 		current_rms_buff = current_rms_buff / (float32_t)FREQ_FIR_BLOCK_SIZE;
 		(void)arm_sqrt_f32(voltage_rms_buff, &voltage_rms);
 		(void)arm_sqrt_f32(current_rms_buff, &current_rms);
-
-		// FFT
-		//arm_rfft_fast_f32(&fft0, ch0_fft_in, ch0_fft_out, 0u);
-		//arm_rfft_fast_f32(&fft1, ch1_fft_in, ch1_fft_out, 0u);
 
 		CDC_Transmit_FS((uint8_t*)&data_pack, sizeof(data_pack)); // Transmit data over USB
 		(void)BSP_LED_Off(LED2);
