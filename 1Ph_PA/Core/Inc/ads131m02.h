@@ -10,11 +10,6 @@
 
 #include <stdint.h>
 
-#define ADC_DIVIDER_SCALE				401.399f
-#define ADC_COUNTS_24BIT 				8388608.0f
-#define ADC_VREF							1.2f
-#define ADC_PACKET_SIZE					12u
-
 #define ADS131M02_NULL_CMD				0x0011u
 #define ADS131M02_RESET_CMD				0x0011u
 #define ADS131M02_STANDBY_CMD			0x0022u

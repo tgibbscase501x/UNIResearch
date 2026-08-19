@@ -25,21 +25,19 @@
 #include "usbd_cdc_if.h"
 #include "arm_math.h"
 #include "ads131m02.h"
-#include "decimation_coeff.h"
 /* USER CODE END Includes */
 
 /* Private typedef -----------------------------------------------------------*/
 /* USER CODE BEGIN PTD */
-typedef struct {
-	volatile uint8_t locked;
-	int32_t samples_ch0[FREQ_FIR_BLOCK_SIZE];
-	int32_t samples_ch1[FREQ_FIR_BLOCK_SIZE];
-} SAMPLE_Buffer_t;
 
 typedef struct {
 	uint32_t header;
-	float32_t data_ch0[FREQ_FIR_BLOCK_SIZE];
-	float32_t data_ch1[FREQ_FIR_BLOCK_SIZE];
+	//float32_t data_ch0[FREQ_FIR_BLOCK_SIZE];
+	//float32_t data_ch1[FREQ_FIR_BLOCK_SIZE];
+	float32_t voltage_rms;
+	float32_t current_rms;
+	float32_t frequency;
+
 } Packet_t;
 
 typedef enum {
@@ -53,13 +51,15 @@ typedef enum {
 
 /* Private define ------------------------------------------------------------*/
 /* USER CODE BEGIN PD */
-#define DIVIDER_SCALE		401.399f
 #define ADC_COUNTS_24BIT 	8388608.0f
-#define VREF					1.2f
+#define ADC_VREF				1.2f
 #define ADC_PACKET_SIZE		12u
 #define ADC_SCALE 			(ADC_VREF / ADC_COUNTS_24BIT)
-
+#define CURRENT_SCALE 		77.04f
+#define VOLTAGE_SCALE		401.399f
 #define PACKET_HEADER 		0xA55AC33Cu
+
+#define FREQ_FIR_BLOCK_SIZE 2048u
 /* USER CODE END PD */
 
 /* Private macro -------------------------------------------------------------*/
@@ -76,13 +76,10 @@ DMA_HandleTypeDef hdma_spi2_tx;
 TIM_HandleTypeDef htim17;
 
 /* USER CODE BEGIN PV */
-volatile uint8_t adc_stream_enabled = 0u, uart_busy = 0u, buff_ready = 0u, spi_busy = 0u;
+volatile uint8_t adc_stream_enabled = 0u, buff_ready = 0u, spi_busy = 0u, sync_sample_ready = 0u;
 volatile uint16_t samp_cnt = 0u;
 
 uint8_t errors = ERROR_NONE, zero_armed = 0u;
-
-SAMPLE_Buffer_t buff0, buff1;
-SAMPLE_Buffer_t *volatile read_buff = &buff0, *volatile write_buff = &buff1;
 
 uint8_t spi_rx_buff[ADC_PACKET_SIZE] = {0u}, spi_tx_buff[ADC_PACKET_SIZE] = {0u};
 
@@ -90,14 +87,14 @@ uint8_t spi_rx_buff[ADC_PACKET_SIZE] = {0u}, spi_tx_buff[ADC_PACKET_SIZE] = {0u}
 uint32_t start_sample = 0u, sample_count = 0u, period = 0u;
 
 float32_t voltage_rms_buff = 0.0f, current_rms_buff = 0.0f, voltage_rms = 0.0f, current_rms = 0.0f;
-float32_t active_power = 0.0f, reactive_power = 0.0f, apparent_power = 0.0f;
+float32_t active_power = 0.0f, reactive_power = 0.0f, apparent_power = 0.0f, inst_power = 0.0f;
 
-float32_t freq = 0.0f;
+float32_t freq = 0.0f, prev_voltage = 0.0f, prev_a = 0.0f, a = 0.0f, phase_samples = 0.0f;
 
 Packet_t data_pack = {
 	.header = PACKET_HEADER,
-	.data_ch0 = {0.0f},
-	.data_ch1 = {0.0f}
+	//.data_ch0 = {0.0f},
+	//.data_ch1 = {0.0f}
 };
 
 /* USER CODE END PV */
@@ -121,9 +118,7 @@ static void MX_TIM17_Init(void);
   * @brief  The application entry point.
   * @retval int
   */
-int main(void)
-{
-
+int main(void) {
   /* USER CODE BEGIN 1 */
 
   /* USER CODE END 1 */
@@ -160,61 +155,73 @@ int main(void)
   /* Infinite loop */
   /* USER CODE BEGIN WHILE */
   while(1) {
+	  if(sync_sample_ready) {
+		  (void)BSP_LED_On(LED2);
+		  sync_sample_ready = 0u;
 
+		  uint32_t raw = ((uint32_t)spi_rx_buff[3u] << 16u) | ((uint32_t)spi_rx_buff[4u] << 8u)  |
+	               ((uint32_t)spi_rx_buff[5u]);
+		  if((raw & 0x00800000u) != 0u) {
+		      raw |= 0xff000000u;
+		  }
+		  int32_t ch0 = (int32_t)raw;
 
-	  if(buff_ready == 1u) {
-		(void)BSP_LED_On(LED2);
-		__disable_irq(); // Buffer snapshot disable interrupts to prevent corruption
-		buff_ready = 0u;
-		SAMPLE_Buffer_t *buff = read_buff;
-		read_buff->locked = 1u;
-		__enable_irq();
-		for(uint16_t i = 0u; i < FREQ_FIR_BLOCK_SIZE; i++) {
-			float32_t voltage = (float32_t)buff->samples_ch0[i] * ADC_SCALE;// * ADC_DIVIDER_SCALE;
-			float32_t current = (float32_t)buff->samples_ch1[i] * ADC_SCALE;// * ADC_DIVIDER_SCALE;
-			//total_offset0 += buff->samples_ch0[i];
-			//total_offset1 += buff->samples_ch1[i];
-			data_pack.data_ch0[i] = voltage;
-			data_pack.data_ch1[i] = current;
-			voltage_rms_buff += voltage * voltage;
-			current_rms_buff += current * current;
-			active_power += voltage * current;
-			//if(i > 40u) reactive_power += data_pack.data[(i - 40u)] * current;
+		  raw = ((uint32_t)spi_rx_buff[6u] << 16u) | ((uint32_t)spi_rx_buff[7u] << 8u) |
+				  ((uint32_t)spi_rx_buff[8u]);
+		  if((raw & 0x00800000u) != 0u) {
+			  raw |= 0xff000000u;
+		  }
+		  int32_t ch1 = (int32_t)raw;
 
-			// Zero crossing detector for frequency calculation
-			if(voltage < -0.001f) {
-				zero_armed = 1u;
-			}
-			else if((zero_armed != 0u) && (voltage > 0.001f)) {
-				if(start_sample != 0u) {
-					float32_t prev_voltage = data_pack.data_ch0[i-1];
-					float32_t a = -prev_voltage / (voltage - prev_voltage);
-					period = sample_count - start_sample;
-					float32_t interpolated = (float32_t)period + a;
-					freq = 15811.0f / interpolated;
-				}
-				start_sample = sample_count;
-				zero_armed = 0u;
-			}
-			sample_count++;
-		}
-		buff->locked = 0u;
+		  float32_t voltage = (float32_t)ch0 * ADC_SCALE * VOLTAGE_SCALE;
+		  float32_t current = (float32_t)ch1 * ADC_SCALE  * CURRENT_SCALE;
+		  inst_power = voltage * current * 0.001f;
 
-		// Power calculations
-		active_power = (1/512) * active_power;
-		//reactive_power = (1/1024) * reactive_power;
-		//apparent_power = active_power * active_power  + reactive_power * reactive_power;
+		  // Zero crossing detector for frequency calculation
+		  if(voltage < -0.01f) {
+		    zero_armed = 1u;
+		  }
+		  if((zero_armed != 0u) && (prev_voltage < 0.0f) && (voltage >= 0.0f)) {
+			  a = -prev_voltage / (voltage - prev_voltage);
+			  if(start_sample != 0u) {
+				  period = sample_count - start_sample;
+				  freq = 15811.0f / ((float32_t)period + a - prev_a);
+				  phase_samples = 0.25f * (15811.0f / freq);
+				  voltage_rms_buff = voltage_rms_buff / (float32_t)period;
+				  current_rms_buff = current_rms_buff / (float32_t)period;
+				  active_power = active_power / (float32_t)period;
+				  (void)arm_sqrt_f32(voltage_rms_buff, &voltage_rms);
+				  (void)arm_sqrt_f32(current_rms_buff, &current_rms);
+			  }
+			  voltage_rms_buff = 0.0f;
+			  current_rms_buff = 0.0f;
+			  active_power = 0.0f;
+			  prev_a = a;
+			  start_sample = sample_count;
+			  zero_armed = 0u;
+		  }
+		  voltage_rms_buff += voltage * voltage;
+		  current_rms_buff += current * current;
+		  active_power += inst_power;
+		  sample_count++;
+		  prev_voltage = voltage;
 
-		// RMS calculations
-		//total_offset0 = total_offset0 / FREQ_FIR_BLOCK_SIZE;
-		//total_offset1 = total_offset1 / FREQ_FIR_BLOCK_SIZE;
-		voltage_rms_buff = voltage_rms_buff / (float32_t)FREQ_FIR_BLOCK_SIZE;
-		current_rms_buff = current_rms_buff / (float32_t)FREQ_FIR_BLOCK_SIZE;
-		(void)arm_sqrt_f32(voltage_rms_buff, &voltage_rms);
-		(void)arm_sqrt_f32(current_rms_buff, &current_rms);
+		  if(samp_cnt < FREQ_FIR_BLOCK_SIZE) {
+			  samp_cnt++;
+			  // Write to buffer
+		  } else if(samp_cnt >= FREQ_FIR_BLOCK_SIZE) {
+			  samp_cnt = 0u;
+			  buff_ready = 1u;
+		  }
 
-		CDC_Transmit_FS((uint8_t*)&data_pack, sizeof(data_pack)); // Transmit data over USB
-		(void)BSP_LED_Off(LED2);
+		  if(buff_ready == 1u) {
+			  buff_ready = 0u;
+			  data_pack.voltage_rms = voltage_rms;
+			  data_pack.current_rms = current_rms;
+			  data_pack.frequency = freq;
+			  CDC_Transmit_FS((uint8_t*)&data_pack, sizeof(data_pack)); // Transmit data over USB
+		  }
+		  (void)BSP_LED_Off(LED2);
 	  }
     /* USER CODE END WHILE */
 
@@ -462,32 +469,11 @@ void HAL_GPIO_EXTI_Callback(uint16_t GPIO_Pin) {
 void HAL_SPI_TxRxCpltCallback(SPI_HandleTypeDef *hspi) {
 	if(hspi->Instance == SPI2) {
 		HAL_GPIO_WritePin(SPI2_NSS_GPIO_Port, SPI2_NSS_Pin, GPIO_PIN_SET);
-		uint32_t ch0_u24 = ((uint32_t)spi_rx_buff[3u] << 16u) | ((uint32_t)spi_rx_buff[4u] << 8u) | ((uint32_t)spi_rx_buff[5u]);
-		if((ch0_u24 & 0x00800000u) != 0u) ch0_u24 |= 0xFF000000u;
-		uint32_t ch1_u24 = ((uint32_t)spi_rx_buff[6u] << 16u) | ((uint32_t)spi_rx_buff[7u] << 8u) | ((uint32_t)spi_rx_buff[8u]);
-		if((ch1_u24 & 0x00800000u) != 0u) ch1_u24 |= 0xFF000000u;
-
-		if(samp_cnt < FREQ_FIR_BLOCK_SIZE) {
-			if(write_buff->locked == 0u) {
-				write_buff->samples_ch0[samp_cnt] = (int32_t)ch0_u24;
-				write_buff->samples_ch1[samp_cnt] = (int32_t)ch1_u24;
-				samp_cnt++;
+		if(sync_sample_ready == 0u) sync_sample_ready = 1u;
+		else {
+			errors |= ERROR_BUFFER_OVERRUN;
+			Error_Handler();
 			}
-			else {
-				errors |= ERROR_BUFFER_OVERRUN;
-			}
-		}
-		spi_busy = 0u;
-		if(samp_cnt >= FREQ_FIR_BLOCK_SIZE) {
-			if(write_buff == &buff0) {
-				write_buff = &buff1;
-				read_buff = &buff0;
-			} else if(write_buff == &buff1) {
-				write_buff = &buff0;
-				read_buff = &buff1;
-			}
-			samp_cnt = 0u;
-			buff_ready = 1u;
 		}
 		spi_busy = 0u;
 	}

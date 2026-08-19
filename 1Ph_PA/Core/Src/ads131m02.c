@@ -18,6 +18,8 @@ extern TIM_HandleTypeDef htim1;
 extern volatile uint8_t adc_stream_enabled;
 extern uint8_t spi_tx_buff[12u], spi_rx_buff[12u];
 
+#define ADC_PACKET_SIZE 12u
+
 static ADC_Status_t adc_WaitForDRDY(uint32_t timeout_us) {
 
 	//uint16_t count = 0u;
