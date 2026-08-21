@@ -29,6 +29,7 @@
 
 /* Private typedef -----------------------------------------------------------*/
 /* USER CODE BEGIN PTD */
+#define EVENT_LOG_SIZE 20u
 
 typedef struct {
 	uint32_t header;
@@ -37,8 +38,27 @@ typedef struct {
 	float32_t voltage_rms;
 	float32_t current_rms;
 	float32_t frequency;
-
 } Packet_t;
+
+typedef enum {
+	EVENT_NONE = 0x0u,
+	EVENT_OV = 0x01u,
+	EVENT_UV = 0x04u,
+	EVENT_OF = 0x08u,
+	EVENT_UF = 0x10u,
+	EVENT_THD = 0x20u
+} EventType_t;
+
+typedef struct {
+	EventType_t type;
+	uint32_t time_ms;
+	float32_t value;
+} TransientEvent_t;
+
+typedef struct {
+	uint8_t index;
+	TransientEvent_t events[EVENT_LOG_SIZE];
+} EventLog_t;
 
 typedef enum {
 	ERROR_NONE = 0u,
@@ -51,15 +71,21 @@ typedef enum {
 
 /* Private define ------------------------------------------------------------*/
 /* USER CODE BEGIN PD */
-#define ADC_COUNTS_24BIT 	8388608.0f
+#define ADC_COUNTS_24BIT 		8388608.0f
 #define ADC_VREF				1.2f
-#define ADC_PACKET_SIZE		12u
-#define ADC_SCALE 			(ADC_VREF / ADC_COUNTS_24BIT)
-#define CURRENT_SCALE 		77.04f
-#define VOLTAGE_SCALE		401.399f
-#define PACKET_HEADER 		0xA55AC33Cu
+#define ADC_PACKET_SIZE			12u
+#define ADC_SCALE 				(ADC_VREF / ADC_COUNTS_24BIT)
+#define CURRENT_SCALE 			77.04f
+#define VOLTAGE_SCALE			401.399f
+#define PACKET_HEADER 			0xA55AC33Cu
 
-#define FREQ_FIR_BLOCK_SIZE 2048u
+#define FREQ_FIR_BLOCK_SIZE 	2048u
+
+#define OV_SETPOINT 			253.0f
+#define UV_SETPOINT 			200.0f
+#define OF_SETPOINT 			51.0f
+#define UF_SETPOINT 			49.0f
+#define THD_SETPOINT 			0.01f
 /* USER CODE END PD */
 
 /* Private macro -------------------------------------------------------------*/
@@ -68,8 +94,6 @@ typedef enum {
 /* USER CODE END PM */
 
 /* Private variables ---------------------------------------------------------*/
-
-RTC_HandleTypeDef hrtc;
 
 SPI_HandleTypeDef hspi2;
 DMA_HandleTypeDef hdma_spi2_rx;
@@ -81,7 +105,7 @@ TIM_HandleTypeDef htim17;
 volatile uint8_t adc_stream_enabled = 0u, buff_ready = 0u, spi_busy = 0u, sync_sample_ready = 0u;
 volatile uint16_t samp_cnt = 0u;
 
-uint8_t errors = ERROR_NONE, zero_armed = 0u;
+uint8_t errors = ERROR_NONE, zero_armed = 0u, fault = 0u;
 
 uint8_t spi_rx_buff[ADC_PACKET_SIZE] = {0u}, spi_tx_buff[ADC_PACKET_SIZE] = {0u};
 
@@ -99,6 +123,8 @@ Packet_t data_pack = {
 	//.data_ch1 = {0.0f}
 };
 
+EventLog_t eventlog = {0u};
+
 /* USER CODE END PV */
 
 /* Private function prototypes -----------------------------------------------*/
@@ -107,14 +133,23 @@ static void MX_GPIO_Init(void);
 static void MX_DMA_Init(void);
 static void MX_SPI2_Init(void);
 static void MX_TIM17_Init(void);
-static void MX_RTC_Init(void);
 /* USER CODE BEGIN PFP */
 
 /* USER CODE END PFP */
 
 /* Private user code ---------------------------------------------------------*/
 /* USER CODE BEGIN 0 */
+static void record_event(EventLog_t *log, EventType_t event_type, float32_t value) {
+	if((log == NULL) || (event_type == EVENT_NONE)) return;
 
+    uint8_t index = log->index;
+    if(index >= EVENT_LOG_SIZE) index = 0u;
+    log->events[index].type = event_type;
+    log->events[index].time_ms = HAL_GetTick();
+    log->events[index].value = value;
+    log->index = index + 1u;
+    return;
+}
 /* USER CODE END 0 */
 
 /**
@@ -150,7 +185,6 @@ int main(void)
   MX_SPI2_Init();
   MX_TIM17_Init();
   MX_USB_Device_Init();
-  MX_RTC_Init();
   /* USER CODE BEGIN 2 */
   if(adc_Init(-2400, 1895, 0x80000000, 0x80000000) != ADC_OK) Error_Handler(); // -2410, 1900
   /* USER CODE END 2 */
@@ -198,6 +232,31 @@ int main(void)
 				  active_power = active_power / (float32_t)period;
 				  (void)arm_sqrt_f32(voltage_rms_buff, &voltage_rms);
 				  (void)arm_sqrt_f32(current_rms_buff, &current_rms);
+
+				  // Transient event detection and recording
+				  if(voltage_rms >= OV_SETPOINT) {
+					  if((fault & EVENT_OV) == 0u) {
+						  record_event(&eventlog, EVENT_OV, voltage_rms);
+						  fault |= EVENT_OV;
+					  }
+				  } else if(voltage_rms <= UV_SETPOINT) {
+					  if((fault & EVENT_UV) == 0u) {
+						  record_event(&eventlog, EVENT_UV, voltage_rms);
+						  fault |= EVENT_UV;
+					  }
+				  } else fault &= ~(EVENT_OV | EVENT_UV);
+
+				  if(freq >= OF_SETPOINT) {
+					  if((fault & EVENT_OF) == 0u) {
+						  record_event(&eventlog, EVENT_OF, freq);
+						  fault |= EVENT_OF;
+					  }
+				  } else if(freq <= UF_SETPOINT) {
+					  if((fault & EVENT_UF) == 0u) {
+						  record_event(&eventlog, EVENT_UF, freq);
+						  fault |= EVENT_UF;
+					  }
+				  } else fault &= ~(EVENT_OF | EVENT_UF);
 			  }
 			  voltage_rms_buff = 0.0f;
 			  current_rms_buff = 0.0f;
@@ -252,10 +311,8 @@ void SystemClock_Config(void)
   /** Initializes the RCC Oscillators according to the specified parameters
   * in the RCC_OscInitTypeDef structure.
   */
-  RCC_OscInitStruct.OscillatorType = RCC_OSCILLATORTYPE_HSI48|RCC_OSCILLATORTYPE_LSI
-                              |RCC_OSCILLATORTYPE_HSE;
+  RCC_OscInitStruct.OscillatorType = RCC_OSCILLATORTYPE_HSI48|RCC_OSCILLATORTYPE_HSE;
   RCC_OscInitStruct.HSEState = RCC_HSE_ON;
-  RCC_OscInitStruct.LSIState = RCC_LSI_ON;
   RCC_OscInitStruct.HSI48State = RCC_HSI48_ON;
   RCC_OscInitStruct.PLL.PLLState = RCC_PLL_ON;
   RCC_OscInitStruct.PLL.PLLSource = RCC_PLLSOURCE_HSE;
@@ -282,43 +339,6 @@ void SystemClock_Config(void)
   {
     Error_Handler();
   }
-}
-
-/**
-  * @brief RTC Initialization Function
-  * @param None
-  * @retval None
-  */
-static void MX_RTC_Init(void)
-{
-
-  /* USER CODE BEGIN RTC_Init 0 */
-
-  /* USER CODE END RTC_Init 0 */
-
-  /* USER CODE BEGIN RTC_Init 1 */
-
-  /* USER CODE END RTC_Init 1 */
-
-  /** Initialize RTC Only
-  */
-  hrtc.Instance = RTC;
-  hrtc.Init.HourFormat = RTC_HOURFORMAT_24;
-  hrtc.Init.AsynchPrediv = 127;
-  hrtc.Init.SynchPrediv = 255;
-  hrtc.Init.OutPut = RTC_OUTPUT_DISABLE;
-  hrtc.Init.OutPutRemap = RTC_OUTPUT_REMAP_NONE;
-  hrtc.Init.OutPutPolarity = RTC_OUTPUT_POLARITY_HIGH;
-  hrtc.Init.OutPutType = RTC_OUTPUT_TYPE_OPENDRAIN;
-  hrtc.Init.OutPutPullUp = RTC_OUTPUT_PULLUP_NONE;
-  if (HAL_RTC_Init(&hrtc) != HAL_OK)
-  {
-    Error_Handler();
-  }
-  /* USER CODE BEGIN RTC_Init 2 */
-
-  /* USER CODE END RTC_Init 2 */
-
 }
 
 /**
@@ -518,7 +538,6 @@ void HAL_SPI_TxRxCpltCallback(SPI_HandleTypeDef *hspi) {
 		else {
 			errors |= ERROR_BUFFER_OVERRUN;
 			Error_Handler();
-			}
 		}
 		spi_busy = 0u;
 	}
