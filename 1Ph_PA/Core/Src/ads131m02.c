@@ -117,7 +117,8 @@ ADC_Status_t adc_Init(int32_t offset0, int32_t offset1, uint32_t gain0, uint32_t
 	adc_status = adc_WriteReg(ADS131M02_REGADR_CH1_OCALLSB, lsb);
 	if(adc_status != ADC_OK) return adc_status;
 
-	/*uint32_t gain = (uint32_t)gain0 & 0xffffffu;
+	// Gain cal ch 0
+	uint32_t gain = gain0 & 0xffffffu;
 	msb = (uint16_t)((gain >> 8u) & 0xffffu);
 	lsb = (uint16_t)((gain & 0xffu) << 8u);
 	adc_status = adc_WriteReg(ADS131M02_REGADR_CH0_GCALMSB, msb);
@@ -125,13 +126,14 @@ ADC_Status_t adc_Init(int32_t offset0, int32_t offset1, uint32_t gain0, uint32_t
 	adc_status = adc_WriteReg(ADS131M02_REGADR_CH0_GCALLSB, lsb);
 	if(adc_status != ADC_OK) return adc_status;
 
-	gain = (uint32_t)gain1 & 0xffffffu;
+	// Gain cal ch 1
+	gain = gain1 & 0xffffffu;
 	msb = (uint16_t)((gain >> 8u) & 0xffffu);
 	lsb = (uint16_t)((gain & 0xffu) << 8u);
 	adc_status = adc_WriteReg(ADS131M02_REGADR_CH1_GCALMSB, msb);
 	if(adc_status != ADC_OK) return adc_status;
 	adc_status = adc_WriteReg(ADS131M02_REGADR_CH1_GCALLSB, lsb);
-	if(adc_status != ADC_OK) return adc_status;*/
+	if(adc_status != ADC_OK) return adc_status;
 
 	adc_status = adc_WriteReg(ADS131M02_REGADR_CLOCK, 0x0306u); // Enable all channels and keep all other settings default 8ksps = 0x030au, 16ksps = 0x0306
 	if(adc_status != ADC_OK) return adc_status;

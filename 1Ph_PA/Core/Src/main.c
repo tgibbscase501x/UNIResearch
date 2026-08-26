@@ -72,19 +72,19 @@ typedef enum {
 /* Private define ------------------------------------------------------------*/
 /* USER CODE BEGIN PD */
 #define ADC_COUNTS_24BIT 		8388608.0f
-#define ADC_VREF				1.2f
+#define ADC_VREF					1.2f
 #define ADC_PACKET_SIZE			12u
 #define ADC_SCALE 				(ADC_VREF / ADC_COUNTS_24BIT)
 #define CURRENT_SCALE 			77.04f
 #define VOLTAGE_SCALE			401.399f
-#define PACKET_HEADER 			0xA55AC33Cu
+#define PACKET_HEADER 			0x10101010u
 
-#define FREQ_FIR_BLOCK_SIZE 	2048u
+#define FIR_BLOCK_SIZE 			4096u
 
-#define OV_SETPOINT 			253.0f
-#define UV_SETPOINT 			200.0f
-#define OF_SETPOINT 			51.0f
-#define UF_SETPOINT 			49.0f
+#define OV_SETPOINT 				253.0f
+#define UV_SETPOINT 				200.0f
+#define OF_SETPOINT 				51.0f
+#define UF_SETPOINT 				49.0f
 #define THD_SETPOINT 			0.01f
 /* USER CODE END PD */
 
@@ -116,6 +116,9 @@ float32_t voltage_rms_buff = 0.0f, current_rms_buff = 0.0f, voltage_rms = 0.0f, 
 float32_t active_power = 0.0f, reactive_power = 0.0f, apparent_power = 0.0f, inst_power = 0.0f;
 
 float32_t freq = 0.0f, prev_voltage = 0.0f, prev_a = 0.0f, a = 0.0f, phase_samples = 0.0f;
+
+float32_t voltage_fftin[FIR_BLOCK_SIZE] = {0.0f};
+arm_rfft_fast_instance_f32 voltagefft;
 
 Packet_t data_pack = {
 	.header = PACKET_HEADER,
@@ -186,7 +189,8 @@ int main(void)
   MX_TIM17_Init();
   MX_USB_Device_Init();
   /* USER CODE BEGIN 2 */
-  if(adc_Init(-2400, 1895, 0x80000000, 0x80000000) != ADC_OK) Error_Handler(); // -2410, 1900
+  if(arm_rfft_fast_init_f32(&voltagefft, FIR_BLOCK_SIZE) != ARM_MATH_SUCCESS) Error_Handler();
+  if(adc_Init(-2400, 1895, 0x879DB5, 0x800000) != ADC_OK) Error_Handler(); // -2410, 1900
   /* USER CODE END 2 */
 
   /* Initialize led */
@@ -213,8 +217,8 @@ int main(void)
 		  }
 		  int32_t ch1 = (int32_t)raw;
 
-		  float32_t voltage = (float32_t)ch0 * ADC_SCALE * VOLTAGE_SCALE;
-		  float32_t current = (float32_t)ch1 * ADC_SCALE  * CURRENT_SCALE;
+		  float32_t voltage = (float32_t)ch0 * ADC_SCALE;// * VOLTAGE_SCALE;
+		  float32_t current = (float32_t)ch1 * ADC_SCALE;//  * CURRENT_SCALE;
 		  inst_power = voltage * current * 0.001f;
 
 		  // Zero crossing detector for frequency calculation
@@ -271,10 +275,10 @@ int main(void)
 		  sample_count++;
 		  prev_voltage = voltage;
 
-		  if(samp_cnt < FREQ_FIR_BLOCK_SIZE) {
+		  if(samp_cnt < FIR_BLOCK_SIZE) {
 			  samp_cnt++;
 			  // Write to buffer
-		  } else if(samp_cnt >= FREQ_FIR_BLOCK_SIZE) {
+		  } else if(samp_cnt >= FIR_BLOCK_SIZE) {
 			  samp_cnt = 0u;
 			  buff_ready = 1u;
 		  }
