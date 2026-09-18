@@ -79,7 +79,7 @@ typedef enum {
 #define VOLTAGE_SCALE			401.399f
 #define PACKET_HEADER 			0x10101010u
 
-#define FIR_BLOCK_SIZE 			4096u
+#define FIR_BLOCK_SIZE 			2048u
 
 #define OV_SETPOINT 				253.0f
 #define UV_SETPOINT 				200.0f
@@ -109,6 +109,8 @@ uint8_t errors = ERROR_NONE, zero_armed = 0u, fault = 0u;
 
 uint8_t spi_rx_buff[ADC_PACKET_SIZE] = {0u}, spi_tx_buff[ADC_PACKET_SIZE] = {0u};
 
+uint8_t rms_ready = 0u;
+
 //int64_t total_offset0 = 0, total_offset1 = 0;
 uint32_t start_sample = 0u, sample_count = 0u, period = 0u;
 
@@ -117,8 +119,11 @@ float32_t active_power = 0.0f, reactive_power = 0.0f, apparent_power = 0.0f, ins
 
 float32_t freq = 0.0f, prev_voltage = 0.0f, prev_a = 0.0f, a = 0.0f, phase_samples = 0.0f;
 
-float32_t voltage_fftin[FIR_BLOCK_SIZE] = {0.0f};
-arm_rfft_fast_instance_f32 voltagefft;
+float32_t prev_voltage_samp[100u] = {0.0f};
+uint8_t prev_voltage_samp_cnt = 0u;
+
+//float32_t voltage_fftin[FIR_BLOCK_SIZE*2] = {0.0f}, voltage_fftout[FIR_BLOCK_SIZE] = {0.0f};
+//arm_rfft_fast_instance_f32 voltagefft;
 
 Packet_t data_pack = {
 	.header = PACKET_HEADER,
@@ -152,6 +157,16 @@ static void record_event(EventLog_t *log, EventType_t event_type, float32_t valu
     log->events[index].value = value;
     log->index = index + 1u;
     return;
+}
+
+static int32_t adc_Convert24BitSigned(const uint8_t *data, uint8_t offset) {
+	if(data == NULL) return 0;
+	uint32_t raw = ((uint32_t)data[offset] << 16u) | ((uint32_t)data[(offset + 1u)] << 8u)  |
+		   ((uint32_t)data[(offset + 2u)]);
+	if((raw & 0x00800000u) != 0u) {
+	  raw |= 0xff000000u;
+	}
+	return (int32_t)raw;
 }
 /* USER CODE END 0 */
 
@@ -189,7 +204,7 @@ int main(void)
   MX_TIM17_Init();
   MX_USB_Device_Init();
   /* USER CODE BEGIN 2 */
-  if(arm_rfft_fast_init_f32(&voltagefft, FIR_BLOCK_SIZE) != ARM_MATH_SUCCESS) Error_Handler();
+  //if(arm_rfft_fast_init_f32(&voltagefft, FIR_BLOCK_SIZE) != ARM_MATH_SUCCESS) Error_Handler();
   if(adc_Init(-2400, 1895, 0x879DB5, 0x800000) != ADC_OK) Error_Handler(); // -2410, 1900
   /* USER CODE END 2 */
 
@@ -203,28 +218,21 @@ int main(void)
 		  (void)BSP_LED_On(LED2);
 		  sync_sample_ready = 0u;
 
-		  uint32_t raw = ((uint32_t)spi_rx_buff[3u] << 16u) | ((uint32_t)spi_rx_buff[4u] << 8u)  |
-	               ((uint32_t)spi_rx_buff[5u]);
-		  if((raw & 0x00800000u) != 0u) {
-		      raw |= 0xff000000u;
-		  }
-		  int32_t ch0 = (int32_t)raw;
-
-		  raw = ((uint32_t)spi_rx_buff[6u] << 16u) | ((uint32_t)spi_rx_buff[7u] << 8u) |
-				  ((uint32_t)spi_rx_buff[8u]);
-		  if((raw & 0x00800000u) != 0u) {
-			  raw |= 0xff000000u;
-		  }
-		  int32_t ch1 = (int32_t)raw;
-
+		  int32_t ch0 = adc_Convert24BitSigned(spi_rx_buff, 3u);
+		  int32_t ch1 = adc_Convert24BitSigned(spi_rx_buff, 6u);
 		  float32_t voltage = (float32_t)ch0 * ADC_SCALE;// * VOLTAGE_SCALE;
-		  float32_t current = (float32_t)ch1 * ADC_SCALE;//  * CURRENT_SCALE;
+		  float32_t current = (float32_t)ch1 * ADC_SCALE;// * CURRENT_SCALE;
 		  inst_power = voltage * current * 0.001f;
+
+		  prev_voltage_samp[prev_voltage_samp_cnt] = voltage;
+		  prev_voltage_samp_cnt++;
+		  if(prev_voltage_samp_cnt >= 100u) prev_voltage_samp_cnt = 0u;
 
 		  // Zero crossing detector for frequency calculation
 		  if(voltage < -0.01f) {
 		    zero_armed = 1u;
 		  }
+
 		  if((zero_armed != 0u) && (prev_voltage < 0.0f) && (voltage >= 0.0f)) {
 			  a = -prev_voltage / (voltage - prev_voltage);
 			  if(start_sample != 0u) {
@@ -236,8 +244,9 @@ int main(void)
 				  active_power = active_power / (float32_t)period;
 				  (void)arm_sqrt_f32(voltage_rms_buff, &voltage_rms);
 				  (void)arm_sqrt_f32(current_rms_buff, &current_rms);
+				  rms_ready = 1u;
 
-				  // Transient event detection and recording
+				  // Transient event detection and recording (per cycle)
 				  if(voltage_rms >= OV_SETPOINT) {
 					  if((fault & EVENT_OV) == 0u) {
 						  record_event(&eventlog, EVENT_OV, voltage_rms);
@@ -275,16 +284,17 @@ int main(void)
 		  sample_count++;
 		  prev_voltage = voltage;
 
-		  if(samp_cnt < FIR_BLOCK_SIZE) {
-			  samp_cnt++;
-			  // Write to buffer
-		  } else if(samp_cnt >= FIR_BLOCK_SIZE) {
-			  samp_cnt = 0u;
+		  /*voltage_fftin[samp_cnt] = voltage;
+		  samp_cnt++;
+		  if(samp_cnt == FIR_BLOCK_SIZE) {
 			  buff_ready = 1u;
-		  }
+		  } else if(samp_cnt >= (FIR_BLOCK_SIZE * 2u)) {
+			  samp_cnt = 0u;
+			  buff_ready = 2u;
+		  }*/
 
-		  if(buff_ready == 1u) {
-			  buff_ready = 0u;
+		  if(rms_ready == 1u) {
+			  rms_ready = 0u;
 			  data_pack.voltage_rms = voltage_rms;
 			  data_pack.current_rms = current_rms;
 			  data_pack.frequency = freq;
@@ -292,6 +302,13 @@ int main(void)
 		  }
 		  (void)BSP_LED_Off(LED2);
 	  }
+	  /*if(buff_ready == 1u) {
+		  arm_rfft_fast_f32(&voltagefft, voltage_fftin, voltage_fftout, 0u);
+		  buff_ready = 0u;
+	  } else if(buff_ready == 2u) {
+		  arm_rfft_fast_f32(&voltagefft, &voltage_fftin[FIR_BLOCK_SIZE], voltage_fftout, 0u);
+		  buff_ready = 0u;
+	  }*/
     /* USER CODE END WHILE */
 
     /* USER CODE BEGIN 3 */
