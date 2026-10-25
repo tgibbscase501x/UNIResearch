@@ -11,6 +11,7 @@
 #include "main.h"
 #include "stm32g4xx_hal.h"
 #include <string.h>
+#include "arm_math.h"
 
 extern SPI_HandleTypeDef hspi2;
 extern TIM_HandleTypeDef htim17;
@@ -20,17 +21,13 @@ extern uint8_t spi_tx_buff[12u], spi_rx_buff[12u];
 
 #define ADC_PACKET_SIZE 12u
 
-static ADC_Status_t adc_WaitForDRDY(uint32_t timeout_us) {
-
-	//uint16_t count = 0u;
-	//(void)HAL_TIM_Base_Start(&htim1);
-
-	while(HAL_GPIO_ReadPin(ADC_DRDY_GPIO_Port, ADC_DRDY_Pin) != GPIO_PIN_RESET);
-/*
-		HAL_Delay(1u);
-		count++;
-		if(count > timeout) return ADC_ERROR_TIMEOUT;
-	}*/
+static ADC_Status_t adc_WaitForDRDY(uint16_t timeout_us) {
+	uint16_t start_time = (uint16_t)__HAL_TIM_GET_COUNTER(&htim1);
+	while(HAL_GPIO_ReadPin(ADC_DRDY_GPIO_Port, ADC_DRDY_Pin) != GPIO_PIN_RESET) {
+		uint16_t current_time = (uint16_t)__HAL_TIM_GET_COUNTER(&htim1);
+		uint16_t time_elapsed = current_time - start_time;
+		if(time_elapsed >= timeout_us) return ADC_ERROR_TIMEOUT;
+	}
 	return ADC_OK;
 }
 
@@ -46,9 +43,11 @@ static ADC_Status_t adc_WriteReg(uint8_t address, uint16_t data) {
 	tx_buffer[3u] = (uint8_t)(data >> 8u);
 	tx_buffer[4u] = (uint8_t)(data & 0xFFu);
 
-	HAL_GPIO_WritePin(SPI2_NSS_GPIO_Port, SPI2_NSS_Pin, GPIO_PIN_RESET);
+	//HAL_GPIO_WritePin(SPI2_NSS_GPIO_Port, SPI2_NSS_Pin, GPIO_PIN_RESET);
+	LL_GPIO_ResetOutputPin(SPI2_NSS_GPIO_Port, SPI2_NSS_Pin);
 	HAL_StatusTypeDef spi_status = HAL_SPI_TransmitReceive(&hspi2, tx_buffer, rx_buffer, 6u, 10u);
-	HAL_GPIO_WritePin(SPI2_NSS_GPIO_Port, SPI2_NSS_Pin, GPIO_PIN_SET);
+	LL_GPIO_SetOutputPin(SPI2_NSS_GPIO_Port, SPI2_NSS_Pin);
+	//HAL_GPIO_WritePin(SPI2_NSS_GPIO_Port, SPI2_NSS_Pin, GPIO_PIN_SET);
 	if(spi_status != HAL_OK) return ADC_ERROR_SPI;
 	return ADC_OK;
 }
@@ -66,12 +65,14 @@ static ADC_Status_t adc_Flush(void) {
 	uint8_t tx_buffer[12u] = {0u};
 	HAL_StatusTypeDef spi_status;
 
-	ADC_Status_t adc_status = adc_WaitForDRDY(1u);
-	if(adc_status != ADC_OK) return adc_status;
+	ADC_Status_t adc_status = adc_WaitForDRDY(600u);
+	//if(adc_status != ADC_OK) return adc_status;
 	for(uint8_t i = 0u; i < 2u; i++) {
-		HAL_GPIO_WritePin(SPI2_NSS_GPIO_Port, SPI2_NSS_Pin, GPIO_PIN_RESET);
+		//HAL_GPIO_WritePin(SPI2_NSS_GPIO_Port, SPI2_NSS_Pin, GPIO_PIN_RESET);
+		LL_GPIO_ResetOutputPin(SPI2_NSS_GPIO_Port, SPI2_NSS_Pin);
 		spi_status = HAL_SPI_Transmit(&hspi2, tx_buffer, 12u, 10u);
-		HAL_GPIO_WritePin(SPI2_NSS_GPIO_Port, SPI2_NSS_Pin, GPIO_PIN_SET);
+		LL_GPIO_SetOutputPin(SPI2_NSS_GPIO_Port, SPI2_NSS_Pin);
+		//HAL_GPIO_WritePin(SPI2_NSS_GPIO_Port, SPI2_NSS_Pin, GPIO_PIN_SET);
 		if(spi_status != HAL_OK) return ADC_ERROR_SPI;
 	}
 	return ADC_OK;
@@ -96,11 +97,11 @@ ADC_Status_t adc_Init(int32_t offset0, int32_t offset1, uint32_t gain0, uint32_t
 	if(adc_status != ADC_OK) return adc_status;
 
 	// Config DC block filter
-	//adc_status = adc_WriteReg(ADS131M02_REGADR_THRSHLDLSB, 0x0005u);
-	//if(adc_status != ADC_OK) return adc_status;
+	adc_status = adc_WriteReg(ADS131M02_REGADR_THRSHLDLSB, 0x0005u);
+	if(adc_status != ADC_OK) return adc_status;
 
 	// Offset Calibration ch 0
-	uint32_t offset = (uint32_t)offset0 & 0x00ffffffu;
+	/*uint32_t offset = (uint32_t)offset0 & 0x00ffffffu;
 	uint16_t msb = (uint16_t)((offset >> 8u) & 0xffffu);
 	uint16_t lsb = (uint16_t)((offset & 0xffu) << 8u);
 	adc_status = adc_WriteReg(ADS131M02_REGADR_CH0_OCALMSB, msb);
@@ -115,12 +116,12 @@ ADC_Status_t adc_Init(int32_t offset0, int32_t offset1, uint32_t gain0, uint32_t
 	adc_status = adc_WriteReg(ADS131M02_REGADR_CH1_OCALMSB, msb);
 	if(adc_status != ADC_OK) return adc_status;
 	adc_status = adc_WriteReg(ADS131M02_REGADR_CH1_OCALLSB, lsb);
-	if(adc_status != ADC_OK) return adc_status;
+	if(adc_status != ADC_OK) return adc_status;*/
 
 	// Gain cal ch 0
 	uint32_t gain = gain0 & 0xffffffu;
-	msb = (uint16_t)((gain >> 8u) & 0xffffu);
-	lsb = (uint16_t)((gain & 0xffu) << 8u);
+	uint16_t msb = (uint16_t)((gain >> 8u) & 0xffffu);
+	uint16_t lsb = (uint16_t)((gain & 0xffu) << 8u);
 	adc_status = adc_WriteReg(ADS131M02_REGADR_CH0_GCALMSB, msb);
 	if(adc_status != ADC_OK) return adc_status;
 	adc_status = adc_WriteReg(ADS131M02_REGADR_CH0_GCALLSB, lsb);
@@ -135,7 +136,7 @@ ADC_Status_t adc_Init(int32_t offset0, int32_t offset1, uint32_t gain0, uint32_t
 	adc_status = adc_WriteReg(ADS131M02_REGADR_CH1_GCALLSB, lsb);
 	if(adc_status != ADC_OK) return adc_status;
 
-	adc_status = adc_WriteReg(ADS131M02_REGADR_CLOCK, 0x0306u); // Enable all channels and keep all other settings default 8ksps = 0x030au, 16ksps = 0x0306
+	adc_status = adc_WriteReg(ADS131M02_REGADR_CLOCK, 0x0306u); // Enable all channels and keep all other settings default 8ksps = 0x030au, 16ksps = 0x0306, 32ksps = 0x0302
 	if(adc_status != ADC_OK) return adc_status;
 
 	adc_status = adc_Flush();
@@ -178,9 +179,13 @@ ADC_Status_t adc_Init(int32_t offset0, int32_t offset1, uint32_t gain0, uint32_t
 ADC_Status_t adc_ReadValues_DMA(uint8_t *tx_buffer, uint8_t *rx_buffer) {
 
 	if((tx_buffer == NULL) || (rx_buffer == NULL)) return ADC_ERROR_NULL_POINTER;
-
-	HAL_GPIO_WritePin(SPI2_NSS_GPIO_Port, SPI2_NSS_Pin, GPIO_PIN_RESET);
+	LL_GPIO_ResetOutputPin(SPI2_NSS_GPIO_Port, SPI2_NSS_Pin);
+	//HAL_GPIO_WritePin(SPI2_NSS_GPIO_Port, SPI2_NSS_Pin, GPIO_PIN_RESET);
 	HAL_StatusTypeDef spi_status = HAL_SPI_TransmitReceive_DMA(&hspi2, tx_buffer, rx_buffer, ADC_PACKET_SIZE);
 	if(spi_status != HAL_OK) return ADC_ERROR_SPI;
 	return ADC_OK;
 }
+
+
+
+

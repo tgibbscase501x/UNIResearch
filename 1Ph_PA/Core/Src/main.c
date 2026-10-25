@@ -25,6 +25,7 @@
 #include "usbd_cdc_if.h"
 #include "arm_math.h"
 #include "ads131m02.h"
+#include "pqcalcs.h"
 /* USER CODE END Includes */
 
 /* Private typedef -----------------------------------------------------------*/
@@ -33,11 +34,17 @@
 
 typedef struct {
 	uint32_t header;
-	//float32_t data_ch0[FREQ_FIR_BLOCK_SIZE];
-	//float32_t data_ch1[FREQ_FIR_BLOCK_SIZE];
+	//uint16_t cnt;
+	//float32_t data_ch0[256u];
+	//float32_t data_ch1[256u];
 	float32_t voltage_rms;
 	float32_t current_rms;
 	float32_t frequency;
+	float32_t active_power;
+	float32_t reactive_power;
+	float32_t apparent_power;
+	float32_t pf;
+
 } Packet_t;
 
 typedef enum {
@@ -95,35 +102,40 @@ typedef enum {
 
 /* Private variables ---------------------------------------------------------*/
 
-SPI_HandleTypeDef hspi2;
-DMA_HandleTypeDef hdma_spi2_rx;
-DMA_HandleTypeDef hdma_spi2_tx;
-
+TIM_HandleTypeDef htim1;
 TIM_HandleTypeDef htim17;
 
 /* USER CODE BEGIN PV */
 volatile uint8_t adc_stream_enabled = 0u, buff_ready = 0u, spi_busy = 0u, sync_sample_ready = 0u;
 volatile uint16_t samp_cnt = 0u;
+volatile uint8_t EXTI_Triggered = 0u;
 
-uint8_t errors = ERROR_NONE, zero_armed = 0u, fault = 0u;
+uint16_t elapsed = 0u;
 
-uint8_t spi_rx_buff[ADC_PACKET_SIZE] = {0u}, spi_tx_buff[ADC_PACKET_SIZE] = {0u};
+uint8_t errors = ERROR_NONE, zero_armed = 0u, fault = 0u, data_ready = 0u;
 
-uint8_t rms_ready = 0u;
+uint8_t spi_rx_buff[ADC_PACKET_SIZE] = {0u}, spi_tx_buff[ADC_PACKET_SIZE] = {0u}, count = 0u;
 
-//int64_t total_offset0 = 0, total_offset1 = 0;
-uint32_t start_sample = 0u, sample_count = 0u, period = 0u;
+float32_t prev_voltage_samp[256u] = {0.0f}, prev_voltage = 0.0f;
+uint8_t prev_voltage_buffindex = 0u, ninety_period = 79u;
 
-float32_t voltage_rms_buff = 0.0f, current_rms_buff = 0.0f, voltage_rms = 0.0f, current_rms = 0.0f;
-float32_t active_power = 0.0f, reactive_power = 0.0f, apparent_power = 0.0f, inst_power = 0.0f;
+arm_biquad_cascade_df2T_instance_f32 filter;
+static float32_t iir_state[4u];
+static const float32_t coeffs[10u] = {
+	    // Stage 1: b0, b1, b2, a1, a2
+	     0.001137305517f,
+	     0.002274611033f,
+	     0.001137305517f,
+	     1.953126192f,
+	    -0.9564402699f,
 
-float32_t freq = 0.0f, prev_voltage = 0.0f, prev_a = 0.0f, a = 0.0f, phase_samples = 0.0f;
-
-float32_t prev_voltage_samp[100u] = {0.0f};
-uint8_t prev_voltage_samp_cnt = 0u;
-
-//float32_t voltage_fftin[FIR_BLOCK_SIZE*2] = {0.0f}, voltage_fftout[FIR_BLOCK_SIZE] = {0.0f};
-//arm_rfft_fast_instance_f32 voltagefft;
+	    // Stage 2: b0, b1, b2, a1, a2
+	     0.000585535055f,
+	     0.001171070110f,
+	     0.000585535055f,
+	     1.894764781f,
+	    -0.8979798555f
+};
 
 Packet_t data_pack = {
 	.header = PACKET_HEADER,
@@ -133,6 +145,9 @@ Packet_t data_pack = {
 
 EventLog_t eventlog = {0u};
 
+CycleBuffer_t cycle_buffer;
+CycleResults_t cycle_results;
+
 /* USER CODE END PV */
 
 /* Private function prototypes -----------------------------------------------*/
@@ -141,6 +156,7 @@ static void MX_GPIO_Init(void);
 static void MX_DMA_Init(void);
 static void MX_SPI2_Init(void);
 static void MX_TIM17_Init(void);
+static void MX_TIM1_Init(void);
 /* USER CODE BEGIN PFP */
 
 /* USER CODE END PFP */
@@ -203,9 +219,11 @@ int main(void)
   MX_SPI2_Init();
   MX_TIM17_Init();
   MX_USB_Device_Init();
+  MX_TIM1_Init();
   /* USER CODE BEGIN 2 */
-  //if(arm_rfft_fast_init_f32(&voltagefft, FIR_BLOCK_SIZE) != ARM_MATH_SUCCESS) Error_Handler();
-  if(adc_Init(-2400, 1895, 0x879DB5, 0x800000) != ADC_OK) Error_Handler(); // -2410, 1900
+  if(HAL_TIM_Base_Start(&htim1) != HAL_OK) Error_Handler();
+  arm_biquad_cascade_df2T_init_f32(&filter, 2u, coeffs, iir_state);
+  if(adc_Init(-2400, 1895, 0x800000, 0x800000) != ADC_OK) Error_Handler(); // -2410, 1895, 0x879DB5, 0x800000
   /* USER CODE END 2 */
 
   /* Initialize led */
@@ -214,40 +232,58 @@ int main(void)
   /* Infinite loop */
   /* USER CODE BEGIN WHILE */
   while(1) {
+	  if(EXTI_Triggered == 1u) {
+		  uint16_t start = (uint16_t)__HAL_TIM_GET_COUNTER(&htim1);
+		  EXTI_Triggered = 0u;
+		  if(adc_stream_enabled == 1u) {
+			  if(spi_busy == 1u) errors |= ERROR_BUFFER_OVERRUN;
+			  else {
+				  spi_busy = 1u;
+				  adc_ReadValues_DMA(spi_tx_buff, spi_rx_buff);
+				  elapsed = (uint16_t)(__HAL_TIM_GET_COUNTER(&htim1) - start);
+			  }
+		  }
+	  }
+
 	  if(sync_sample_ready) {
-		  (void)BSP_LED_On(LED2);
+		  //(void)BSP_LED_On(LED2);
 		  sync_sample_ready = 0u;
 
 		  int32_t ch0 = adc_Convert24BitSigned(spi_rx_buff, 3u);
 		  int32_t ch1 = adc_Convert24BitSigned(spi_rx_buff, 6u);
 		  float32_t voltage = (float32_t)ch0 * ADC_SCALE;// * VOLTAGE_SCALE;
-		  float32_t current = (float32_t)ch1 * ADC_SCALE;// * CURRENT_SCALE;
-		  inst_power = voltage * current * 0.001f;
+		  float32_t current = (float32_t)ch1 * (-ADC_SCALE);// * CURRENT_SCALE
 
-		  prev_voltage_samp[prev_voltage_samp_cnt] = voltage;
-		  prev_voltage_samp_cnt++;
-		  if(prev_voltage_samp_cnt >= 100u) prev_voltage_samp_cnt = 0u;
+		  float32_t voltage_filtered = 0.0f;
+		  arm_biquad_cascade_df2T_f32(&filter, &voltage, &voltage_filtered, 1u);
+
+		  prev_voltage_samp[prev_voltage_buffindex] = voltage;
+		  prev_voltage_buffindex++;
 
 		  // Zero crossing detector for frequency calculation
-		  if(voltage < -0.01f) {
+		  if(voltage_filtered < -0.01f) {
 		    zero_armed = 1u;
 		  }
 
-		  if((zero_armed != 0u) && (prev_voltage < 0.0f) && (voltage >= 0.0f)) {
-			  a = -prev_voltage / (voltage - prev_voltage);
-			  if(start_sample != 0u) {
-				  period = sample_count - start_sample;
-				  freq = 15811.0f / ((float32_t)period + a - prev_a);
-				  phase_samples = 0.25f * (15811.0f / freq); // Not doing anything at the moment
-				  voltage_rms_buff = voltage_rms_buff / (float32_t)period;
-				  current_rms_buff = current_rms_buff / (float32_t)period;
-				  active_power = active_power / (float32_t)period;
-				  (void)arm_sqrt_f32(voltage_rms_buff, &voltage_rms);
-				  (void)arm_sqrt_f32(current_rms_buff, &current_rms);
-				  rms_ready = 1u;
-
+		  if((zero_armed != 0u) && (prev_voltage < 0.0f) && (voltage_filtered >= 0.0f)) {
+			  //if(count >= 12u) {
+				  end_cycle(&cycle_buffer, &cycle_results, voltage_filtered, prev_voltage);
+				  //data_pack. = cycle_stats.;
+				  data_pack.voltage_rms = cycle_results.voltage_rms;
+				  data_pack.current_rms = cycle_results.current_rms;
+				  data_pack.frequency = cycle_results.freq;
+				  data_pack.active_power = cycle_results.active_power;
+				  data_pack.reactive_power = cycle_results.reactive_power;
+				  data_pack.apparent_power = cycle_results.apparent_power;
+				  data_pack.pf = cycle_results.pf;
+				  zero_armed = 0u;
+				  data_ready = 1u;
+				  count = 0u;
+				  ninety_period = (uint8_t)cycle_results.ninety_period;
+			  //}
+			  //count++;
 				  // Transient event detection and recording (per cycle)
-				  if(voltage_rms >= OV_SETPOINT) {
+				  /*if(voltage_rms >= OV_SETPOINT) {
 					  if((fault & EVENT_OV) == 0u) {
 						  record_event(&eventlog, EVENT_OV, voltage_rms);
 						  fault |= EVENT_OV;
@@ -269,46 +305,19 @@ int main(void)
 						  record_event(&eventlog, EVENT_UF, freq);
 						  fault |= EVENT_UF;
 					  }
-				  } else fault &= ~(EVENT_OF | EVENT_UF);
-			  }
-			  voltage_rms_buff = 0.0f;
-			  current_rms_buff = 0.0f;
-			  active_power = 0.0f;
-			  prev_a = a;
-			  start_sample = sample_count;
-			  zero_armed = 0u;
+				  } else fault &= ~(EVENT_OF | EVENT_UF);*/
+			  //}
 		  }
-		  voltage_rms_buff += voltage * voltage;
-		  current_rms_buff += current * current;
-		  active_power += inst_power;
-		  sample_count++;
-		  prev_voltage = voltage;
+		  uint8_t read_index = (uint8_t)(prev_voltage_buffindex - ninety_period);
+	  	  update_cycle(&cycle_buffer, prev_voltage_samp[read_index], voltage, current);
+		  prev_voltage = voltage_filtered;
 
-		  /*voltage_fftin[samp_cnt] = voltage;
-		  samp_cnt++;
-		  if(samp_cnt == FIR_BLOCK_SIZE) {
-			  buff_ready = 1u;
-		  } else if(samp_cnt >= (FIR_BLOCK_SIZE * 2u)) {
-			  samp_cnt = 0u;
-			  buff_ready = 2u;
-		  }*/
-
-		  if(rms_ready == 1u) {
-			  rms_ready = 0u;
-			  data_pack.voltage_rms = voltage_rms;
-			  data_pack.current_rms = current_rms;
-			  data_pack.frequency = freq;
+		  if(data_ready == 1u) {
+			  data_ready = 0u;
 			  CDC_Transmit_FS((uint8_t*)&data_pack, sizeof(data_pack)); // Transmit data over USB
 		  }
-		  (void)BSP_LED_Off(LED2);
+		  //(void)BSP_LED_Off(LED2);
 	  }
-	  /*if(buff_ready == 1u) {
-		  arm_rfft_fast_f32(&voltagefft, voltage_fftin, voltage_fftout, 0u);
-		  buff_ready = 0u;
-	  } else if(buff_ready == 2u) {
-		  arm_rfft_fast_f32(&voltagefft, &voltage_fftin[FIR_BLOCK_SIZE], voltage_fftout, 0u);
-		  buff_ready = 0u;
-	  }*/
     /* USER CODE END WHILE */
 
     /* USER CODE BEGIN 3 */
@@ -374,31 +383,150 @@ static void MX_SPI2_Init(void)
 
   /* USER CODE END SPI2_Init 0 */
 
+  LL_SPI_InitTypeDef SPI_InitStruct = {0};
+
+  LL_GPIO_InitTypeDef GPIO_InitStruct = {0};
+
+  /* Peripheral clock enable */
+  LL_APB1_GRP1_EnableClock(LL_APB1_GRP1_PERIPH_SPI2);
+
+  LL_AHB2_GRP1_EnableClock(LL_AHB2_GRP1_PERIPH_GPIOB);
+  /**SPI2 GPIO Configuration
+  PB13   ------> SPI2_SCK
+  PB14   ------> SPI2_MISO
+  PB15   ------> SPI2_MOSI
+  */
+  GPIO_InitStruct.Pin = LL_GPIO_PIN_13;
+  GPIO_InitStruct.Mode = LL_GPIO_MODE_ALTERNATE;
+  GPIO_InitStruct.Speed = LL_GPIO_SPEED_FREQ_LOW;
+  GPIO_InitStruct.OutputType = LL_GPIO_OUTPUT_PUSHPULL;
+  GPIO_InitStruct.Pull = LL_GPIO_PULL_NO;
+  GPIO_InitStruct.Alternate = LL_GPIO_AF_5;
+  LL_GPIO_Init(GPIOB, &GPIO_InitStruct);
+
+  GPIO_InitStruct.Pin = LL_GPIO_PIN_14;
+  GPIO_InitStruct.Mode = LL_GPIO_MODE_ALTERNATE;
+  GPIO_InitStruct.Speed = LL_GPIO_SPEED_FREQ_LOW;
+  GPIO_InitStruct.OutputType = LL_GPIO_OUTPUT_PUSHPULL;
+  GPIO_InitStruct.Pull = LL_GPIO_PULL_NO;
+  GPIO_InitStruct.Alternate = LL_GPIO_AF_5;
+  LL_GPIO_Init(GPIOB, &GPIO_InitStruct);
+
+  GPIO_InitStruct.Pin = LL_GPIO_PIN_15;
+  GPIO_InitStruct.Mode = LL_GPIO_MODE_ALTERNATE;
+  GPIO_InitStruct.Speed = LL_GPIO_SPEED_FREQ_LOW;
+  GPIO_InitStruct.OutputType = LL_GPIO_OUTPUT_PUSHPULL;
+  GPIO_InitStruct.Pull = LL_GPIO_PULL_NO;
+  GPIO_InitStruct.Alternate = LL_GPIO_AF_5;
+  LL_GPIO_Init(GPIOB, &GPIO_InitStruct);
+
+  /* SPI2 DMA Init */
+
+  /* SPI2_RX Init */
+  LL_DMA_SetPeriphRequest(DMA1, LL_DMA_CHANNEL_2, LL_DMAMUX_REQ_SPI2_RX);
+
+  LL_DMA_SetDataTransferDirection(DMA1, LL_DMA_CHANNEL_2, LL_DMA_DIRECTION_PERIPH_TO_MEMORY);
+
+  LL_DMA_SetChannelPriorityLevel(DMA1, LL_DMA_CHANNEL_2, LL_DMA_PRIORITY_MEDIUM);
+
+  LL_DMA_SetMode(DMA1, LL_DMA_CHANNEL_2, LL_DMA_MODE_NORMAL);
+
+  LL_DMA_SetPeriphIncMode(DMA1, LL_DMA_CHANNEL_2, LL_DMA_PERIPH_NOINCREMENT);
+
+  LL_DMA_SetMemoryIncMode(DMA1, LL_DMA_CHANNEL_2, LL_DMA_MEMORY_INCREMENT);
+
+  LL_DMA_SetPeriphSize(DMA1, LL_DMA_CHANNEL_2, LL_DMA_PDATAALIGN_BYTE);
+
+  LL_DMA_SetMemorySize(DMA1, LL_DMA_CHANNEL_2, LL_DMA_MDATAALIGN_BYTE);
+
+  /* SPI2_TX Init */
+  LL_DMA_SetPeriphRequest(DMA1, LL_DMA_CHANNEL_3, LL_DMAMUX_REQ_SPI2_TX);
+
+  LL_DMA_SetDataTransferDirection(DMA1, LL_DMA_CHANNEL_3, LL_DMA_DIRECTION_MEMORY_TO_PERIPH);
+
+  LL_DMA_SetChannelPriorityLevel(DMA1, LL_DMA_CHANNEL_3, LL_DMA_PRIORITY_MEDIUM);
+
+  LL_DMA_SetMode(DMA1, LL_DMA_CHANNEL_3, LL_DMA_MODE_NORMAL);
+
+  LL_DMA_SetPeriphIncMode(DMA1, LL_DMA_CHANNEL_3, LL_DMA_PERIPH_NOINCREMENT);
+
+  LL_DMA_SetMemoryIncMode(DMA1, LL_DMA_CHANNEL_3, LL_DMA_MEMORY_INCREMENT);
+
+  LL_DMA_SetPeriphSize(DMA1, LL_DMA_CHANNEL_3, LL_DMA_PDATAALIGN_BYTE);
+
+  LL_DMA_SetMemorySize(DMA1, LL_DMA_CHANNEL_3, LL_DMA_MDATAALIGN_BYTE);
+
+  /* SPI2 interrupt Init */
+  NVIC_SetPriority(SPI2_IRQn, NVIC_EncodePriority(NVIC_GetPriorityGrouping(),0, 0));
+  NVIC_EnableIRQ(SPI2_IRQn);
+
   /* USER CODE BEGIN SPI2_Init 1 */
 
   /* USER CODE END SPI2_Init 1 */
   /* SPI2 parameter configuration*/
-  hspi2.Instance = SPI2;
-  hspi2.Init.Mode = SPI_MODE_MASTER;
-  hspi2.Init.Direction = SPI_DIRECTION_2LINES;
-  hspi2.Init.DataSize = SPI_DATASIZE_8BIT;
-  hspi2.Init.CLKPolarity = SPI_POLARITY_LOW;
-  hspi2.Init.CLKPhase = SPI_PHASE_2EDGE;
-  hspi2.Init.NSS = SPI_NSS_SOFT;
-  hspi2.Init.BaudRatePrescaler = SPI_BAUDRATEPRESCALER_16;
-  hspi2.Init.FirstBit = SPI_FIRSTBIT_MSB;
-  hspi2.Init.TIMode = SPI_TIMODE_DISABLE;
-  hspi2.Init.CRCCalculation = SPI_CRCCALCULATION_DISABLE;
-  hspi2.Init.CRCPolynomial = 7;
-  hspi2.Init.CRCLength = SPI_CRC_LENGTH_DATASIZE;
-  hspi2.Init.NSSPMode = SPI_NSS_PULSE_DISABLE;
-  if (HAL_SPI_Init(&hspi2) != HAL_OK)
-  {
-    Error_Handler();
-  }
+  SPI_InitStruct.TransferDirection = LL_SPI_FULL_DUPLEX;
+  SPI_InitStruct.Mode = LL_SPI_MODE_MASTER;
+  SPI_InitStruct.DataWidth = LL_SPI_DATAWIDTH_8BIT;
+  SPI_InitStruct.ClockPolarity = LL_SPI_POLARITY_LOW;
+  SPI_InitStruct.ClockPhase = LL_SPI_PHASE_2EDGE;
+  SPI_InitStruct.NSS = LL_SPI_NSS_SOFT;
+  SPI_InitStruct.BaudRate = LL_SPI_BAUDRATEPRESCALER_DIV16;
+  SPI_InitStruct.BitOrder = LL_SPI_MSB_FIRST;
+  SPI_InitStruct.CRCCalculation = LL_SPI_CRCCALCULATION_DISABLE;
+  SPI_InitStruct.CRCPoly = 7;
+  LL_SPI_Init(SPI2, &SPI_InitStruct);
+  LL_SPI_SetStandard(SPI2, LL_SPI_PROTOCOL_MOTOROLA);
+  LL_SPI_DisableNSSPulseMgt(SPI2);
   /* USER CODE BEGIN SPI2_Init 2 */
 
   /* USER CODE END SPI2_Init 2 */
+
+}
+
+/**
+  * @brief TIM1 Initialization Function
+  * @param None
+  * @retval None
+  */
+static void MX_TIM1_Init(void)
+{
+
+  /* USER CODE BEGIN TIM1_Init 0 */
+
+  /* USER CODE END TIM1_Init 0 */
+
+  TIM_ClockConfigTypeDef sClockSourceConfig = {0};
+  TIM_MasterConfigTypeDef sMasterConfig = {0};
+
+  /* USER CODE BEGIN TIM1_Init 1 */
+
+  /* USER CODE END TIM1_Init 1 */
+  htim1.Instance = TIM1;
+  htim1.Init.Prescaler = 169;
+  htim1.Init.CounterMode = TIM_COUNTERMODE_UP;
+  htim1.Init.Period = 65535;
+  htim1.Init.ClockDivision = TIM_CLOCKDIVISION_DIV1;
+  htim1.Init.RepetitionCounter = 0;
+  htim1.Init.AutoReloadPreload = TIM_AUTORELOAD_PRELOAD_DISABLE;
+  if (HAL_TIM_Base_Init(&htim1) != HAL_OK)
+  {
+    Error_Handler();
+  }
+  sClockSourceConfig.ClockSource = TIM_CLOCKSOURCE_INTERNAL;
+  if (HAL_TIM_ConfigClockSource(&htim1, &sClockSourceConfig) != HAL_OK)
+  {
+    Error_Handler();
+  }
+  sMasterConfig.MasterOutputTrigger = TIM_TRGO_RESET;
+  sMasterConfig.MasterOutputTrigger2 = TIM_TRGO2_RESET;
+  sMasterConfig.MasterSlaveMode = TIM_MASTERSLAVEMODE_DISABLE;
+  if (HAL_TIMEx_MasterConfigSynchronization(&htim1, &sMasterConfig) != HAL_OK)
+  {
+    Error_Handler();
+  }
+  /* USER CODE BEGIN TIM1_Init 2 */
+
+  /* USER CODE END TIM1_Init 2 */
 
 }
 
@@ -472,17 +600,18 @@ static void MX_TIM17_Init(void)
 static void MX_DMA_Init(void)
 {
 
+  /* Init with LL driver */
   /* DMA controller clock enable */
-  __HAL_RCC_DMAMUX1_CLK_ENABLE();
-  __HAL_RCC_DMA1_CLK_ENABLE();
+  LL_AHB1_GRP1_EnableClock(LL_AHB1_GRP1_PERIPH_DMAMUX1);
+  LL_AHB1_GRP1_EnableClock(LL_AHB1_GRP1_PERIPH_DMA1);
 
   /* DMA interrupt init */
   /* DMA1_Channel2_IRQn interrupt configuration */
-  HAL_NVIC_SetPriority(DMA1_Channel2_IRQn, 0, 0);
-  HAL_NVIC_EnableIRQ(DMA1_Channel2_IRQn);
+  NVIC_SetPriority(DMA1_Channel2_IRQn, NVIC_EncodePriority(NVIC_GetPriorityGrouping(),0, 0));
+  NVIC_EnableIRQ(DMA1_Channel2_IRQn);
   /* DMA1_Channel3_IRQn interrupt configuration */
-  HAL_NVIC_SetPriority(DMA1_Channel3_IRQn, 0, 0);
-  HAL_NVIC_EnableIRQ(DMA1_Channel3_IRQn);
+  NVIC_SetPriority(DMA1_Channel3_IRQn, NVIC_EncodePriority(NVIC_GetPriorityGrouping(),0, 0));
+  NVIC_EnableIRQ(DMA1_Channel3_IRQn);
 
 }
 
@@ -493,46 +622,59 @@ static void MX_DMA_Init(void)
   */
 static void MX_GPIO_Init(void)
 {
-  GPIO_InitTypeDef GPIO_InitStruct = {0};
+  LL_EXTI_InitTypeDef EXTI_InitStruct = {0};
+  LL_GPIO_InitTypeDef GPIO_InitStruct = {0};
   /* USER CODE BEGIN MX_GPIO_Init_1 */
 
   /* USER CODE END MX_GPIO_Init_1 */
 
   /* GPIO Ports Clock Enable */
-  __HAL_RCC_GPIOC_CLK_ENABLE();
-  __HAL_RCC_GPIOF_CLK_ENABLE();
-  __HAL_RCC_GPIOA_CLK_ENABLE();
-  __HAL_RCC_GPIOB_CLK_ENABLE();
+  LL_AHB2_GRP1_EnableClock(LL_AHB2_GRP1_PERIPH_GPIOC);
+  LL_AHB2_GRP1_EnableClock(LL_AHB2_GRP1_PERIPH_GPIOF);
+  LL_AHB2_GRP1_EnableClock(LL_AHB2_GRP1_PERIPH_GPIOA);
+  LL_AHB2_GRP1_EnableClock(LL_AHB2_GRP1_PERIPH_GPIOB);
 
-  /*Configure GPIO pin Output Level */
-  HAL_GPIO_WritePin(ADC_RESET_GPIO_Port, ADC_RESET_Pin, GPIO_PIN_RESET);
+  /**/
+  LL_GPIO_ResetOutputPin(ADC_RESET_GPIO_Port, ADC_RESET_Pin);
 
-  /*Configure GPIO pin Output Level */
-  HAL_GPIO_WritePin(SPI2_NSS_GPIO_Port, SPI2_NSS_Pin, GPIO_PIN_SET);
+  /**/
+  LL_GPIO_SetOutputPin(SPI2_NSS_GPIO_Port, SPI2_NSS_Pin);
 
-  /*Configure GPIO pin : ADC_DRDY_Pin */
-  GPIO_InitStruct.Pin = ADC_DRDY_Pin;
-  GPIO_InitStruct.Mode = GPIO_MODE_IT_FALLING;
-  GPIO_InitStruct.Pull = GPIO_PULLUP;
-  HAL_GPIO_Init(ADC_DRDY_GPIO_Port, &GPIO_InitStruct);
-
-  /*Configure GPIO pin : ADC_RESET_Pin */
+  /**/
   GPIO_InitStruct.Pin = ADC_RESET_Pin;
-  GPIO_InitStruct.Mode = GPIO_MODE_OUTPUT_PP;
-  GPIO_InitStruct.Pull = GPIO_NOPULL;
-  GPIO_InitStruct.Speed = GPIO_SPEED_FREQ_LOW;
-  HAL_GPIO_Init(ADC_RESET_GPIO_Port, &GPIO_InitStruct);
+  GPIO_InitStruct.Mode = LL_GPIO_MODE_OUTPUT;
+  GPIO_InitStruct.Speed = LL_GPIO_SPEED_FREQ_LOW;
+  GPIO_InitStruct.OutputType = LL_GPIO_OUTPUT_PUSHPULL;
+  GPIO_InitStruct.Pull = LL_GPIO_PULL_NO;
+  LL_GPIO_Init(ADC_RESET_GPIO_Port, &GPIO_InitStruct);
 
-  /*Configure GPIO pin : SPI2_NSS_Pin */
+  /**/
   GPIO_InitStruct.Pin = SPI2_NSS_Pin;
-  GPIO_InitStruct.Mode = GPIO_MODE_OUTPUT_PP;
-  GPIO_InitStruct.Pull = GPIO_NOPULL;
-  GPIO_InitStruct.Speed = GPIO_SPEED_FREQ_LOW;
-  HAL_GPIO_Init(SPI2_NSS_GPIO_Port, &GPIO_InitStruct);
+  GPIO_InitStruct.Mode = LL_GPIO_MODE_OUTPUT;
+  GPIO_InitStruct.Speed = LL_GPIO_SPEED_FREQ_LOW;
+  GPIO_InitStruct.OutputType = LL_GPIO_OUTPUT_PUSHPULL;
+  GPIO_InitStruct.Pull = LL_GPIO_PULL_NO;
+  LL_GPIO_Init(SPI2_NSS_GPIO_Port, &GPIO_InitStruct);
+
+  /**/
+  LL_SYSCFG_SetEXTISource(LL_SYSCFG_EXTI_PORTB, LL_SYSCFG_EXTI_LINE6);
+
+  /**/
+  EXTI_InitStruct.Line_0_31 = LL_EXTI_LINE_6;
+  EXTI_InitStruct.LineCommand = ENABLE;
+  EXTI_InitStruct.Mode = LL_EXTI_MODE_IT;
+  EXTI_InitStruct.Trigger = LL_EXTI_TRIGGER_FALLING;
+  LL_EXTI_Init(&EXTI_InitStruct);
+
+  /**/
+  LL_GPIO_SetPinPull(ADC_DRDY_GPIO_Port, ADC_DRDY_Pin, LL_GPIO_PULL_NO);
+
+  /**/
+  LL_GPIO_SetPinMode(ADC_DRDY_GPIO_Port, ADC_DRDY_Pin, LL_GPIO_MODE_INPUT);
 
   /* EXTI interrupt init*/
-  HAL_NVIC_SetPriority(EXTI9_5_IRQn, 1, 0);
-  HAL_NVIC_EnableIRQ(EXTI9_5_IRQn);
+  NVIC_SetPriority(EXTI9_5_IRQn, NVIC_EncodePriority(NVIC_GetPriorityGrouping(),1, 0));
+  NVIC_EnableIRQ(EXTI9_5_IRQn);
 
   /* USER CODE BEGIN MX_GPIO_Init_2 */
 
@@ -540,25 +682,27 @@ static void MX_GPIO_Init(void)
 }
 
 /* USER CODE BEGIN 4 */
-void HAL_GPIO_EXTI_Callback(uint16_t GPIO_Pin) {
+/*void HAL_GPIO_EXTI_Callback(uint16_t GPIO_Pin) {
 	if(GPIO_Pin == ADC_DRDY_Pin) {
 		if(adc_stream_enabled == 1u) {
 			if(spi_busy == 1u) errors |= ERROR_BUFFER_OVERRUN;
 			else {
+
 				spi_busy = 1u;
 				adc_ReadValues_DMA(spi_tx_buff, spi_rx_buff);
 			}
 		}
 	}
-}
+}*/
 
 void HAL_SPI_TxRxCpltCallback(SPI_HandleTypeDef *hspi) {
 	if(hspi->Instance == SPI2) {
-		HAL_GPIO_WritePin(SPI2_NSS_GPIO_Port, SPI2_NSS_Pin, GPIO_PIN_SET);
+		//HAL_GPIO_WritePin(SPI2_NSS_GPIO_Port, SPI2_NSS_Pin, GPIO_PIN_SET);
+		LL_GPIO_SetOutputPin(SPI2_NSS_GPIO_Port, SPI2_NSS_Pin);
 		if(sync_sample_ready == 0u) sync_sample_ready = 1u;
 		else {
 			errors |= ERROR_BUFFER_OVERRUN;
-			Error_Handler();
+			//Error_Handler();
 		}
 		spi_busy = 0u;
 	}
@@ -567,7 +711,8 @@ void HAL_SPI_TxRxCpltCallback(SPI_HandleTypeDef *hspi) {
 void HAL_SPI_ErrorCallback(SPI_HandleTypeDef *hspi) {
 	if(hspi->Instance == SPI2) {
 		spi_busy = 0u;
-		HAL_GPIO_WritePin(SPI2_NSS_GPIO_Port, SPI2_NSS_Pin, GPIO_PIN_SET);
+		//HAL_GPIO_WritePin(SPI2_NSS_GPIO_Port, SPI2_NSS_Pin, GPIO_PIN_SET);
+		LL_GPIO_SetOutputPin(SPI2_NSS_GPIO_Port, SPI2_NSS_Pin);
 		errors |= ERROR_SPI;
 	}
 }
