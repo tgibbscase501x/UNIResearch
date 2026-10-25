@@ -26,6 +26,7 @@
 #include "arm_math.h"
 #include "ads131m02.h"
 #include "pqcalcs.h"
+#include "filtercoeff.h"
 /* USER CODE END Includes */
 
 /* Private typedef -----------------------------------------------------------*/
@@ -34,9 +35,6 @@
 
 typedef struct {
 	uint32_t header;
-	//uint16_t cnt;
-	//float32_t data_ch0[256u];
-	//float32_t data_ch1[256u];
 	float32_t voltage_rms;
 	float32_t current_rms;
 	float32_t frequency;
@@ -44,7 +42,9 @@ typedef struct {
 	float32_t reactive_power;
 	float32_t apparent_power;
 	float32_t pf;
-
+	//uint16_t cnt;
+	//float32_t data_ch0[256u];
+	//float32_t data_ch1[256u];
 } Packet_t;
 
 typedef enum {
@@ -72,6 +72,7 @@ typedef enum {
 	ERROR_SPI =	0b00000001,
 	ERROR_BUFFER_OVERRUN = 0b00000010,
 	ERROR_UART = 0b00000100,
+	ERROR_SPI_BUSY = 0b00001000
 } Errors_t;
 
 /* USER CODE END PTD */
@@ -106,18 +107,12 @@ TIM_HandleTypeDef htim1;
 TIM_HandleTypeDef htim17;
 
 /* USER CODE BEGIN PV */
-volatile uint8_t adc_stream_enabled = 0u, buff_ready = 0u, spi_busy = 0u, sync_sample_ready = 0u;
-volatile uint16_t samp_cnt = 0u;
-volatile uint8_t EXTI_Triggered = 0u;
+volatile uint8_t spi_busy = 0u, sync_sample_ready = 0u, errors = ERROR_NONE;
+uint8_t adc_stream_enabled = 0u, zero_armed = 0u, fault = 0u, data_ready = 0u;
+uint8_t spi_rx_buff[ADC_PACKET_SIZE] = {0u}, spi_tx_buff[ADC_PACKET_SIZE] = {0u};
 
-uint16_t elapsed = 0u;
-
-uint8_t errors = ERROR_NONE, zero_armed = 0u, fault = 0u, data_ready = 0u;
-
-uint8_t spi_rx_buff[ADC_PACKET_SIZE] = {0u}, spi_tx_buff[ADC_PACKET_SIZE] = {0u}, count = 0u;
-
-float32_t prev_voltage_samp[256u] = {0.0f}, prev_voltage = 0.0f;
-uint8_t prev_voltage_buffindex = 0u, ninety_period = 79u;
+float32_t prev_voltage_samp[256u] = {0.0f}, prev_voltage = 0.0f, power = 0.0f, harmonic_volt = 0.0f;
+uint8_t prev_voltage_buffindex = 0u, ninety_period = 158u;
 
 arm_biquad_cascade_df2T_instance_f32 filter;
 static float32_t iir_state[4u];
@@ -147,6 +142,18 @@ EventLog_t eventlog = {0u};
 
 CycleBuffer_t cycle_buffer;
 CycleResults_t cycle_results;
+
+arm_fir_decimate_instance_f32 decimator;
+float32_t fir_state[FIR_TAPS + BLOCK_SIZE - 1u];
+float32_t fir_output[BLOCK_SIZE / DECIM_FACTOR];
+float32_t fir_input[BLOCK_SIZE];
+uint16_t fir_samp_cnt = 0u;
+
+Goertzel_t freq;
+
+float32_t voltage_hold[2048] = {0.0f};
+uint8_t rec_start = 0u, cyc_cnt = 0u;
+uint16_t volt_hold_i = 0u;
 
 /* USER CODE END PV */
 
@@ -221,41 +228,45 @@ int main(void)
   MX_USB_Device_Init();
   MX_TIM1_Init();
   /* USER CODE BEGIN 2 */
+  //setup_DMA();
   if(HAL_TIM_Base_Start(&htim1) != HAL_OK) Error_Handler();
   arm_biquad_cascade_df2T_init_f32(&filter, 2u, coeffs, iir_state);
-  if(adc_Init(-2400, 1895, 0x800000, 0x800000) != ADC_OK) Error_Handler(); // -2410, 1895, 0x879DB5, 0x800000
+  arm_status status = arm_fir_decimate_init_f32(&decimator, FIR_TAPS,
+      DECIM_FACTOR, fir_coeffs, fir_state, BLOCK_SIZE);
+  if(adc_Init(0x8134A6u, 0x800000) != ADC_OK) Error_Handler();
   /* USER CODE END 2 */
-
-  /* Initialize led */
-  BSP_LED_Init(LED_GREEN);
 
   /* Infinite loop */
   /* USER CODE BEGIN WHILE */
   while(1) {
-	  if(EXTI_Triggered == 1u) {
+	  /*if(EXTI_Triggered == 1u) {
 		  uint16_t start = (uint16_t)__HAL_TIM_GET_COUNTER(&htim1);
 		  EXTI_Triggered = 0u;
 		  if(adc_stream_enabled == 1u) {
-			  if(spi_busy == 1u) errors |= ERROR_BUFFER_OVERRUN;
+			  //if(spi_busy == 1u) errors |= ERROR_BUFFER_OVERRUN;
+			  if(spi_busy == 1u) errors |= ERROR_SPI_BUSY;
 			  else {
 				  spi_busy = 1u;
+				  dma_start_time = (uint16_t)TIM1->CNT;
 				  adc_ReadValues_DMA(spi_tx_buff, spi_rx_buff);
 				  elapsed = (uint16_t)(__HAL_TIM_GET_COUNTER(&htim1) - start);
 			  }
 		  }
-	  }
+	  }*/
 
 	  if(sync_sample_ready) {
-		  //(void)BSP_LED_On(LED2);
+		  LL_GPIO_SetOutputPin(LED_GPIO_Port, LED_Pin);
 		  sync_sample_ready = 0u;
 
 		  int32_t ch0 = adc_Convert24BitSigned(spi_rx_buff, 3u);
 		  int32_t ch1 = adc_Convert24BitSigned(spi_rx_buff, 6u);
-		  float32_t voltage = (float32_t)ch0 * ADC_SCALE;// * VOLTAGE_SCALE;
-		  float32_t current = (float32_t)ch1 * (-ADC_SCALE);// * CURRENT_SCALE
+		  float32_t voltage = (float32_t)ch0 * ADC_SCALE * VOLTAGE_SCALE;
+		  float32_t current = (float32_t)ch1 * (-ADC_SCALE) * CURRENT_SCALE;
 
 		  float32_t voltage_filtered = 0.0f;
 		  arm_biquad_cascade_df2T_f32(&filter, &voltage, &voltage_filtered, 1u);
+
+		  //update_goertzel(&freq, voltage);
 
 		  prev_voltage_samp[prev_voltage_buffindex] = voltage;
 		  prev_voltage_buffindex++;
@@ -266,22 +277,18 @@ int main(void)
 		  }
 
 		  if((zero_armed != 0u) && (prev_voltage < 0.0f) && (voltage_filtered >= 0.0f)) {
-			  //if(count >= 12u) {
-				  end_cycle(&cycle_buffer, &cycle_results, voltage_filtered, prev_voltage);
-				  //data_pack. = cycle_stats.;
-				  data_pack.voltage_rms = cycle_results.voltage_rms;
-				  data_pack.current_rms = cycle_results.current_rms;
-				  data_pack.frequency = cycle_results.freq;
-				  data_pack.active_power = cycle_results.active_power;
-				  data_pack.reactive_power = cycle_results.reactive_power;
-				  data_pack.apparent_power = cycle_results.apparent_power;
-				  data_pack.pf = cycle_results.pf;
-				  zero_armed = 0u;
-				  data_ready = 1u;
-				  count = 0u;
-				  ninety_period = (uint8_t)cycle_results.ninety_period;
-			  //}
-			  //count++;
+			  end_cycle(&cycle_buffer, &cycle_results, voltage_filtered, prev_voltage);
+			  data_pack.voltage_rms = cycle_results.voltage_rms;
+			  data_pack.current_rms = cycle_results.current_rms;
+			  data_pack.frequency = cycle_results.freq;
+			  data_pack.active_power = cycle_results.active_power;
+			  data_pack.reactive_power = cycle_results.reactive_power;
+			  data_pack.apparent_power = cycle_results.apparent_power;
+			  data_pack.pf = cycle_results.pf;
+			  zero_armed = 0u;
+			  data_ready = 1u;
+			  ninety_period = (uint8_t)cycle_results.ninety_period;
+
 				  // Transient event detection and recording (per cycle)
 				  /*if(voltage_rms >= OV_SETPOINT) {
 					  if((fault & EVENT_OV) == 0u) {
@@ -316,7 +323,7 @@ int main(void)
 			  data_ready = 0u;
 			  CDC_Transmit_FS((uint8_t*)&data_pack, sizeof(data_pack)); // Transmit data over USB
 		  }
-		  //(void)BSP_LED_Off(LED2);
+		  LL_GPIO_ResetOutputPin(LED_GPIO_Port, LED_Pin);
 	  }
     /* USER CODE END WHILE */
 
@@ -346,8 +353,8 @@ void SystemClock_Config(void)
   RCC_OscInitStruct.HSI48State = RCC_HSI48_ON;
   RCC_OscInitStruct.PLL.PLLState = RCC_PLL_ON;
   RCC_OscInitStruct.PLL.PLLSource = RCC_PLLSOURCE_HSE;
-  RCC_OscInitStruct.PLL.PLLM = RCC_PLLM_DIV6;
-  RCC_OscInitStruct.PLL.PLLN = 85;
+  RCC_OscInitStruct.PLL.PLLM = RCC_PLLM_DIV2;
+  RCC_OscInitStruct.PLL.PLLN = 28;
   RCC_OscInitStruct.PLL.PLLP = RCC_PLLP_DIV2;
   RCC_OscInitStruct.PLL.PLLQ = RCC_PLLQ_DIV2;
   RCC_OscInitStruct.PLL.PLLR = RCC_PLLR_DIV2;
@@ -478,7 +485,8 @@ static void MX_SPI2_Init(void)
   LL_SPI_SetStandard(SPI2, LL_SPI_PROTOCOL_MOTOROLA);
   LL_SPI_DisableNSSPulseMgt(SPI2);
   /* USER CODE BEGIN SPI2_Init 2 */
-
+  //LL_SPI_SetRxFIFOThreshold(SPI2, LL_SPI_RX_FIFO_TH_QUARTER);
+  LL_SPI_Enable(SPI2);
   /* USER CODE END SPI2_Init 2 */
 
 }
@@ -635,10 +643,21 @@ static void MX_GPIO_Init(void)
   LL_AHB2_GRP1_EnableClock(LL_AHB2_GRP1_PERIPH_GPIOB);
 
   /**/
+  LL_GPIO_ResetOutputPin(LED_GPIO_Port, LED_Pin);
+
+  /**/
   LL_GPIO_ResetOutputPin(ADC_RESET_GPIO_Port, ADC_RESET_Pin);
 
   /**/
   LL_GPIO_SetOutputPin(SPI2_NSS_GPIO_Port, SPI2_NSS_Pin);
+
+  /**/
+  GPIO_InitStruct.Pin = LED_Pin;
+  GPIO_InitStruct.Mode = LL_GPIO_MODE_OUTPUT;
+  GPIO_InitStruct.Speed = LL_GPIO_SPEED_FREQ_LOW;
+  GPIO_InitStruct.OutputType = LL_GPIO_OUTPUT_PUSHPULL;
+  GPIO_InitStruct.Pull = LL_GPIO_PULL_NO;
+  LL_GPIO_Init(LED_GPIO_Port, &GPIO_InitStruct);
 
   /**/
   GPIO_InitStruct.Pin = ADC_RESET_Pin;
@@ -682,40 +701,7 @@ static void MX_GPIO_Init(void)
 }
 
 /* USER CODE BEGIN 4 */
-/*void HAL_GPIO_EXTI_Callback(uint16_t GPIO_Pin) {
-	if(GPIO_Pin == ADC_DRDY_Pin) {
-		if(adc_stream_enabled == 1u) {
-			if(spi_busy == 1u) errors |= ERROR_BUFFER_OVERRUN;
-			else {
 
-				spi_busy = 1u;
-				adc_ReadValues_DMA(spi_tx_buff, spi_rx_buff);
-			}
-		}
-	}
-}*/
-
-void HAL_SPI_TxRxCpltCallback(SPI_HandleTypeDef *hspi) {
-	if(hspi->Instance == SPI2) {
-		//HAL_GPIO_WritePin(SPI2_NSS_GPIO_Port, SPI2_NSS_Pin, GPIO_PIN_SET);
-		LL_GPIO_SetOutputPin(SPI2_NSS_GPIO_Port, SPI2_NSS_Pin);
-		if(sync_sample_ready == 0u) sync_sample_ready = 1u;
-		else {
-			errors |= ERROR_BUFFER_OVERRUN;
-			//Error_Handler();
-		}
-		spi_busy = 0u;
-	}
-}
-
-void HAL_SPI_ErrorCallback(SPI_HandleTypeDef *hspi) {
-	if(hspi->Instance == SPI2) {
-		spi_busy = 0u;
-		//HAL_GPIO_WritePin(SPI2_NSS_GPIO_Port, SPI2_NSS_Pin, GPIO_PIN_SET);
-		LL_GPIO_SetOutputPin(SPI2_NSS_GPIO_Port, SPI2_NSS_Pin);
-		errors |= ERROR_SPI;
-	}
-}
 /* USER CODE END 4 */
 
 /**

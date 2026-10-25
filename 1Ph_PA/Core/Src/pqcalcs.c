@@ -8,18 +8,18 @@
 #include "pqcalcs.h"
 
 void update_goertzel(Goertzel_t *g, float input) {
-	g->coeff = 1.9996052f;
+	g->coeff = 2.0f * cosf(2.0f * PI * 50.0f / (SAMP_FREQ / 4));
 	float s0 = input + g->coeff * g->s1 - g->s2;
 	g->s2 = g->s1;
 	g->s1 = s0;
 	return;
 }
 
-float goertzel_power(Goertzel_t *g) {
+float32_t goertzel_power(Goertzel_t *g) {
 	float power = g->s1 * g->s1 + g->s2 * g->s2 - g->coeff * g->s1 * g->s2;
 	g->s1 = 0.0f;
 	g->s2 = 0.0f;
-    return power;
+    return (sqrtf(2.0f * power) / 693.0f);
 }
 
 void update_cycle(CycleBuffer_t *cycle_buff, float32_t prev_voltage, float32_t voltage, float32_t current) {
@@ -31,11 +31,14 @@ void update_cycle(CycleBuffer_t *cycle_buff, float32_t prev_voltage, float32_t v
 		cycle_buff->active_power_buff = 0.0f;
 		cycle_buff->reactive_power_buff = 0.0f;
 	}
+
+	static float32_t max_volt;
+	if(voltage > max_volt) max_volt = voltage;
 	cycle_buff->voltage_rms_buff += voltage * voltage;
 	cycle_buff->current_rms_buff += current * current;
 
 	cycle_buff->active_power_buff += voltage * current;
-	cycle_buff->reactive_power_buff -= prev_voltage * current;
+	cycle_buff->reactive_power_buff += prev_voltage * current;
 
 	cycle_buff->sample_count++;
 	return;

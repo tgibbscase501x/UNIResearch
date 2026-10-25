@@ -22,7 +22,11 @@
 #include "stm32g4xx_it.h"
 /* Private includes ----------------------------------------------------------*/
 /* USER CODE BEGIN Includes */
-extern volatile uint8_t EXTI_Triggered;
+#include "ads131m02.h"
+
+extern volatile uint8_t spi_busy, sync_sample_ready, errors;
+
+extern uint8_t adc_stream_enabled;
 /* USER CODE END Includes */
 
 /* Private typedef -----------------------------------------------------------*/
@@ -205,7 +209,32 @@ void SysTick_Handler(void)
 void DMA1_Channel2_IRQHandler(void)
 {
   /* USER CODE BEGIN DMA1_Channel2_IRQn 0 */
-
+	if(LL_DMA_IsActiveFlag_TC2(DMA1)) {
+		LL_DMA_ClearFlag_TC2(DMA1);
+		while(LL_SPI_IsActiveFlag_BSY(SPI2)); // Wait for SPI to finish clocking the last bit
+		LL_SPI_DisableDMAReq_RX(SPI2); // Disable SPI DMA requests
+		LL_SPI_DisableDMAReq_TX(SPI2);
+		LL_DMA_DisableChannel(DMA1, LL_DMA_CHANNEL_2); // Disable DMA channels
+		LL_DMA_DisableChannel(DMA1, LL_DMA_CHANNEL_3);
+		LL_GPIO_SetOutputPin(SPI2_NSS_GPIO_Port, SPI2_NSS_Pin); // Release ADC chip select
+		if(sync_sample_ready == 0u) {
+			sync_sample_ready = 1u;
+		} else {
+			//errors |= ERROR_BUFFER_OVERRUN;
+			errors |= 0b00000010;
+		}
+		spi_busy = 0u;
+	}
+	if(LL_DMA_IsActiveFlag_TE2(DMA1)) {
+			LL_DMA_ClearFlag_TE2(DMA1);
+			LL_SPI_DisableDMAReq_RX(SPI2);
+			LL_SPI_DisableDMAReq_TX(SPI2);
+			LL_DMA_DisableChannel(DMA1, LL_DMA_CHANNEL_2);
+			LL_DMA_DisableChannel(DMA1, LL_DMA_CHANNEL_3);
+			LL_GPIO_SetOutputPin(SPI2_NSS_GPIO_Port, SPI2_NSS_Pin);
+			errors |= 1u;
+			spi_busy = 0u;
+		}
   /* USER CODE END DMA1_Channel2_IRQn 0 */
   /* USER CODE BEGIN DMA1_Channel2_IRQn 1 */
 
@@ -245,7 +274,14 @@ void USB_LP_IRQHandler(void)
 void EXTI9_5_IRQHandler(void)
 {
   /* USER CODE BEGIN EXTI9_5_IRQn 0 */
-	EXTI_Triggered = 1u;
+	if(adc_stream_enabled == 1u) {
+	  //if(spi_busy == 1u) errors |= ERROR_BUFFER_OVERRUN;
+	  if(spi_busy == 1u) errors |= 0b00001000;
+	  else {
+		  spi_busy = 1u;
+		  adc_ReadValues_DMA();
+	  }
+	}
   /* USER CODE END EXTI9_5_IRQn 0 */
   if (LL_EXTI_IsActiveFlag_0_31(LL_EXTI_LINE_6) != RESET)
   {

@@ -29,8 +29,6 @@ extern "C" {
 /* Includes ------------------------------------------------------------------*/
 #include "stm32g4xx_hal.h"
 
-#include "stm32g4xx_nucleo.h"
-
 #include "stm32g4xx_ll_dma.h"
 #include "stm32g4xx_ll_spi.h"
 #include "stm32g4xx_ll_system.h"
@@ -80,6 +78,8 @@ void Error_Handler(void);
 #define RCC_OSC_IN_GPIO_Port GPIOF
 #define RCC_OSC_OUT_Pin LL_GPIO_PIN_1
 #define RCC_OSC_OUT_GPIO_Port GPIOF
+#define LED_Pin LL_GPIO_PIN_5
+#define LED_GPIO_Port GPIOA
 #define ADC_RESET_Pin LL_GPIO_PIN_7
 #define ADC_RESET_GPIO_Port GPIOC
 #define SPI2_NSS_Pin LL_GPIO_PIN_9

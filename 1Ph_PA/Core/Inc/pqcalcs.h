@@ -9,8 +9,8 @@
  
 #include "arm_math.h"
 
-#define SAMP_FREQ 15811.0f
-//#define SAMP_FREQ 31620.0f
+//#define SAMP_FREQ 15811.0f
+#define SAMP_FREQ 31250.0f
  
  typedef struct {
 	float s1;
