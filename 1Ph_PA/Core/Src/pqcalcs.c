@@ -28,8 +28,8 @@ void update_cycle(CycleBuffer_t *cycle_buff, float32_t prev_voltage, float32_t v
 		//cycle_buff->ready = 0u;
 		cycle_buff->voltage_rms_buff = 0.0f;
 		cycle_buff->current_rms_buff = 0.0f;
-		cycle_buff->active_power_buff = 0.0f;
-		cycle_buff->reactive_power_buff = 0.0f;
+		//cycle_buff->active_power_buff = 0.0f;
+		//cycle_buff->reactive_power_buff = 0.0f;
 	}
 
 	static float32_t max_volt;
@@ -39,7 +39,7 @@ void update_cycle(CycleBuffer_t *cycle_buff, float32_t prev_voltage, float32_t v
 
 	cycle_buff->active_power_buff += voltage * current;
 	cycle_buff->reactive_power_buff += prev_voltage * current;
-
+	cycle_buff->sample_cnt_power++;
 	cycle_buff->sample_count++;
 	return;
 }
@@ -63,13 +63,24 @@ void end_cycle(CycleBuffer_t *cycle_buff, CycleResults_t *cycle_results, float32
 	(void)arm_sqrt_f32((cycle_buff->current_rms_buff * inv_samp_cnt), &rms_value);
 	cycle_results->current_rms = rms_value;
 
-	cycle_results->active_power = cycle_buff->active_power_buff * inv_samp_cnt;
+	/*cycle_results->active_power = cycle_buff->active_power_buff * inv_samp_cnt;
 	cycle_results->reactive_power = cycle_buff->reactive_power_buff * inv_samp_cnt;
 	cycle_results->apparent_power = cycle_results->voltage_rms * cycle_results->current_rms;
-	cycle_results->pf = cycle_results->active_power / cycle_results->apparent_power;
+	cycle_results->pf = cycle_results->active_power / cycle_results->apparent_power;*/
 
 	cycle_buff->prev_a = a;
-	//cycle_results->ready = 1u;
 	cycle_buff->sample_count = 0u;
+	return;
+}
+
+void ten_cycle_calc(CycleBuffer_t *cycle_buff, CapResults_t *cycle_results) {
+	if(cycle_buff == NULL) return;
+	float32_t inv_samp_cnt = 1.0f / (float32_t)cycle_buff->sample_cnt_power;
+
+	cycle_results->active_power = cycle_buff->active_power_buff * inv_samp_cnt;
+	cycle_results->reactive_power = cycle_buff->reactive_power_buff * inv_samp_cnt;
+	//cycle_results->apparent_power = cycle_results->voltage_rms * cycle_results->current_rms;
+	cycle_results->pf = cycle_results->active_power / cycle_results->apparent_power;
+	cycle_buff->sample_cnt_power = 0u;
 	return;
 }

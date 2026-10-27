@@ -94,6 +94,8 @@ typedef enum {
 #define OF_SETPOINT 				51.0f
 #define UF_SETPOINT 				49.0f
 #define THD_SETPOINT 			0.01f
+
+#define FILTER_STAGES 2u
 /* USER CODE END PD */
 
 /* Private macro -------------------------------------------------------------*/
@@ -115,8 +117,10 @@ float32_t prev_voltage_samp[256u] = {0.0f}, prev_voltage = 0.0f, power = 0.0f, h
 uint8_t prev_voltage_buffindex = 0u, ninety_period = 158u;
 
 arm_biquad_cascade_df2T_instance_f32 filter;
-static float32_t iir_state[4u];
-static const float32_t coeffs[10u] = {
+//static float32_t iir_state[4u];
+static float32_t iir_state[2 * FILTER_STAGES];
+
+/*static const float32_t coeffs[10u] = {
 	    // Stage 1: b0, b1, b2, a1, a2
 	     0.001137305517f,
 	     0.002274611033f,
@@ -130,6 +134,22 @@ static const float32_t coeffs[10u] = {
 	     0.000585535055f,
 	     1.894764781f,
 	    -0.8979798555f
+};*/
+
+static const float32_t coeffs[5 * FILTER_STAGES] = {
+    // Stage 1
+    3.248442590e-05f,   // b0
+    6.496885180e-05f,   // b1
+    3.248442590e-05f,   // b2
+    1.991164804f,      // -a1
+   -0.9912947416f,     // -a2
+
+    // Stage 2
+    3.228569039e-05f,   // b0
+    6.457138078e-05f,   // b1
+    3.228569039e-05f,   // b2
+    1.978983045f,      // -a1
+   -0.9791121483f      // -a2
 };
 
 Packet_t data_pack = {
@@ -151,9 +171,9 @@ uint16_t fir_samp_cnt = 0u;
 
 Goertzel_t freq;
 
-float32_t voltage_hold[2048] = {0.0f};
-uint8_t rec_start = 0u, cyc_cnt = 0u;
-uint16_t volt_hold_i = 0u;
+uint8_t cyc_cnt = 0u;
+
+CapResults_t test;
 
 /* USER CODE END PV */
 
@@ -230,7 +250,7 @@ int main(void)
   /* USER CODE BEGIN 2 */
   //setup_DMA();
   if(HAL_TIM_Base_Start(&htim1) != HAL_OK) Error_Handler();
-  arm_biquad_cascade_df2T_init_f32(&filter, 2u, coeffs, iir_state);
+  arm_biquad_cascade_df2T_init_f32(&filter, FILTER_STAGES, coeffs, iir_state);
   arm_status status = arm_fir_decimate_init_f32(&decimator, FIR_TAPS,
       DECIM_FACTOR, fir_coeffs, fir_state, BLOCK_SIZE);
   if(adc_Init(0x8134A6u, 0x800000) != ADC_OK) Error_Handler();
@@ -277,17 +297,30 @@ int main(void)
 		  }
 
 		  if((zero_armed != 0u) && (prev_voltage < 0.0f) && (voltage_filtered >= 0.0f)) {
+			  cyc_cnt++;
 			  end_cycle(&cycle_buffer, &cycle_results, voltage_filtered, prev_voltage);
-			  data_pack.voltage_rms = cycle_results.voltage_rms;
+			  /*data_pack.voltage_rms = cycle_results.voltage_rms;
 			  data_pack.current_rms = cycle_results.current_rms;
 			  data_pack.frequency = cycle_results.freq;
 			  data_pack.active_power = cycle_results.active_power;
 			  data_pack.reactive_power = cycle_results.reactive_power;
 			  data_pack.apparent_power = cycle_results.apparent_power;
-			  data_pack.pf = cycle_results.pf;
+			  data_pack.pf = cycle_results.pf;*/
 			  zero_armed = 0u;
-			  data_ready = 1u;
+			  //data_ready = 1u;
 			  ninety_period = (uint8_t)cycle_results.ninety_period;
+
+			  if(cyc_cnt >= 10) {
+				  ten_cycle_calc(&cycle_buffer, &test);
+				  data_pack.voltage_rms = cycle_results.voltage_rms;
+				  data_pack.current_rms = cycle_results.current_rms;
+				  data_pack.frequency = cycle_results.freq;
+				  data_pack.active_power = test.active_power;
+				  data_pack.reactive_power = test.reactive_power;
+				  data_pack.apparent_power = test.apparent_power;
+				  data_pack.pf = test.pf;
+				  data_ready = 1u;
+			  }
 
 				  // Transient event detection and recording (per cycle)
 				  /*if(voltage_rms >= OV_SETPOINT) {

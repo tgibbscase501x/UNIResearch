@@ -28,6 +28,7 @@ typedef struct {
 	float32_t current_rms_buff;
 	float32_t active_power_buff;
 	float32_t reactive_power_buff;
+	uint32_t sample_cnt_power;
 } CycleBuffer_t;
 
 typedef struct {
@@ -41,10 +42,20 @@ typedef struct {
 	float32_t pf;
 } CycleResults_t;
 
+typedef struct {
+	float32_t active_power;
+	float32_t reactive_power;
+	float32_t apparent_power;
+	float32_t pf;
+} CapResults_t;
+
+
+
 void update_goertzel(Goertzel_t *g, float input);
 float goertzel_power(Goertzel_t *g);
 
 void update_cycle(CycleBuffer_t *cycle_buff, float32_t prev_voltage, float32_t voltage, float32_t current);
 void end_cycle(CycleBuffer_t *cycle_buff, CycleResults_t *cycle_results, float32_t voltage, float32_t prev_voltage);
+void ten_cycle_calc(CycleBuffer_t *cycle_buff, CapResults_t *cycle_results);
 
 #endif /* INC_ADS131M02_H_ */
