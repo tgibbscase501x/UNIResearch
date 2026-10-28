@@ -11,6 +11,15 @@
 
 //#define SAMP_FREQ 15811.0f
 #define SAMP_FREQ 31250.0f
+
+#define TRANS_UV_SP 210.0f
+#define TRANS_OV_SP 253.0f
+
+typedef enum {
+	NONE,
+	SWELL,
+	SAG
+} VOLTAGE_TRANSIENT_t;
  
  typedef struct {
 	float s1;
@@ -49,11 +58,15 @@ typedef struct {
 	float32_t pf;
 } CapResults_t;
 
-
+typedef struct {
+	VOLTAGE_TRANSIENT_t state;
+	VOLTAGE_TRANSIENT_t prev_state;
+	uint32_t count;
+} Transient_t;
 
 void update_goertzel(Goertzel_t *g, float input);
 float goertzel_power(Goertzel_t *g);
-
+void analyse_voltage(Transient_t *stats, float32_t rms_voltage);
 void update_cycle(CycleBuffer_t *cycle_buff, float32_t prev_voltage, float32_t voltage, float32_t current);
 void end_cycle(CycleBuffer_t *cycle_buff, CycleResults_t *cycle_results, float32_t voltage, float32_t prev_voltage);
 void ten_cycle_calc(CycleBuffer_t *cycle_buff, CapResults_t *cycle_results);

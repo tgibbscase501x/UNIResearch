@@ -22,6 +22,18 @@ float32_t goertzel_power(Goertzel_t *g) {
     return (sqrtf(2.0f * power) / 693.0f);
 }
 
+void analyse_voltage(Transient_t *stats, float32_t rms_voltage) {
+	if(stats == NULL) return;
+
+	if(rms_voltage >= TRANS_OV_SP) stats->state = SWELL;
+	else if(rms_voltage <= TRANS_UV_SP) stats->state = SAG;
+	else stats->state = NONE;
+	if(stats->state != stats->prev_state) stats->count = 1u;
+	else stats->count++;
+	stats->prev_state = stats->state;
+	return;
+}
+
 void update_cycle(CycleBuffer_t *cycle_buff, float32_t prev_voltage, float32_t voltage, float32_t current) {
 	if(cycle_buff == NULL) return;
 	if(cycle_buff->sample_count == 0u) {

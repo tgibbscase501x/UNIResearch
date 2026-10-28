@@ -31,7 +31,6 @@
 
 /* Private typedef -----------------------------------------------------------*/
 /* USER CODE BEGIN PTD */
-#define EVENT_LOG_SIZE 20u
 
 typedef struct {
 	uint32_t header;
@@ -42,30 +41,17 @@ typedef struct {
 	float32_t reactive_power;
 	float32_t apparent_power;
 	float32_t pf;
+
+	uint32_t TRANS_OV_COUNT;
+	uint32_t TRANS_OV_MAX_CYCLES;
+	float32_t TRANS_OV_MAG;
+	uint32_t TRANS_UV_COUNT;
+	uint32_t TRANS_UV_MAX_CYCLES;
+	float32_t TRANS_UV_MAG;
 	//uint16_t cnt;
 	//float32_t data_ch0[256u];
 	//float32_t data_ch1[256u];
-} Packet_t;
-
-typedef enum {
-	EVENT_NONE = 0x0u,
-	EVENT_OV = 0x01u,
-	EVENT_UV = 0x04u,
-	EVENT_OF = 0x08u,
-	EVENT_UF = 0x10u,
-	EVENT_THD = 0x20u
-} EventType_t;
-
-typedef struct {
-	EventType_t type;
-	uint32_t time_ms;
-	float32_t value;
-} TransientEvent_t;
-
-typedef struct {
-	uint8_t index;
-	TransientEvent_t events[EVENT_LOG_SIZE];
-} EventLog_t;
+} DATA_Packet_t;
 
 typedef enum {
 	ERROR_NONE = 0u,
@@ -74,6 +60,13 @@ typedef enum {
 	ERROR_UART = 0b00000100,
 	ERROR_SPI_BUSY = 0b00001000
 } Errors_t;
+
+/*typedef struct {
+	uint32_t seq;
+	uint8_t ready;
+	uint16_t size;
+	float32_t[1024u];
+} Cycle_t;*/
 
 /* USER CODE END PTD */
 
@@ -86,14 +79,6 @@ typedef enum {
 #define CURRENT_SCALE 			77.04f
 #define VOLTAGE_SCALE			401.399f
 #define PACKET_HEADER 			0x10101010u
-
-#define FIR_BLOCK_SIZE 			2048u
-
-#define OV_SETPOINT 				253.0f
-#define UV_SETPOINT 				200.0f
-#define OF_SETPOINT 				51.0f
-#define UF_SETPOINT 				49.0f
-#define THD_SETPOINT 			0.01f
 
 #define FILTER_STAGES 2u
 /* USER CODE END PD */
@@ -117,24 +102,7 @@ float32_t prev_voltage_samp[256u] = {0.0f}, prev_voltage = 0.0f, power = 0.0f, h
 uint8_t prev_voltage_buffindex = 0u, ninety_period = 158u;
 
 arm_biquad_cascade_df2T_instance_f32 filter;
-//static float32_t iir_state[4u];
 static float32_t iir_state[2 * FILTER_STAGES];
-
-/*static const float32_t coeffs[10u] = {
-	    // Stage 1: b0, b1, b2, a1, a2
-	     0.001137305517f,
-	     0.002274611033f,
-	     0.001137305517f,
-	     1.953126192f,
-	    -0.9564402699f,
-
-	    // Stage 2: b0, b1, b2, a1, a2
-	     0.000585535055f,
-	     0.001171070110f,
-	     0.000585535055f,
-	     1.894764781f,
-	    -0.8979798555f
-};*/
 
 static const float32_t coeffs[5 * FILTER_STAGES] = {
     // Stage 1
@@ -152,13 +120,11 @@ static const float32_t coeffs[5 * FILTER_STAGES] = {
    -0.9791121483f      // -a2
 };
 
-Packet_t data_pack = {
+DATA_Packet_t data_pack = {
 	.header = PACKET_HEADER,
 	//.data_ch0 = {0.0f},
 	//.data_ch1 = {0.0f}
 };
-
-EventLog_t eventlog = {0u};
 
 CycleBuffer_t cycle_buffer;
 CycleResults_t cycle_results;
@@ -190,18 +156,6 @@ static void MX_TIM1_Init(void);
 
 /* Private user code ---------------------------------------------------------*/
 /* USER CODE BEGIN 0 */
-static void record_event(EventLog_t *log, EventType_t event_type, float32_t value) {
-	if((log == NULL) || (event_type == EVENT_NONE)) return;
-
-    uint8_t index = log->index;
-    if(index >= EVENT_LOG_SIZE) index = 0u;
-    log->events[index].type = event_type;
-    log->events[index].time_ms = HAL_GetTick();
-    log->events[index].value = value;
-    log->index = index + 1u;
-    return;
-}
-
 static int32_t adc_Convert24BitSigned(const uint8_t *data, uint8_t offset) {
 	if(data == NULL) return 0;
 	uint32_t raw = ((uint32_t)data[offset] << 16u) | ((uint32_t)data[(offset + 1u)] << 8u)  |
@@ -259,27 +213,18 @@ int main(void)
   /* Infinite loop */
   /* USER CODE BEGIN WHILE */
   while(1) {
-	  /*if(EXTI_Triggered == 1u) {
-		  uint16_t start = (uint16_t)__HAL_TIM_GET_COUNTER(&htim1);
-		  EXTI_Triggered = 0u;
-		  if(adc_stream_enabled == 1u) {
-			  //if(spi_busy == 1u) errors |= ERROR_BUFFER_OVERRUN;
-			  if(spi_busy == 1u) errors |= ERROR_SPI_BUSY;
-			  else {
-				  spi_busy = 1u;
-				  dma_start_time = (uint16_t)TIM1->CNT;
-				  adc_ReadValues_DMA(spi_tx_buff, spi_rx_buff);
-				  elapsed = (uint16_t)(__HAL_TIM_GET_COUNTER(&htim1) - start);
-			  }
-		  }
-	  }*/
 
 	  if(sync_sample_ready) {
 		  LL_GPIO_SetOutputPin(LED_GPIO_Port, LED_Pin);
 		  sync_sample_ready = 0u;
-
-		  int32_t ch0 = adc_Convert24BitSigned(spi_rx_buff, 3u);
-		  int32_t ch1 = adc_Convert24BitSigned(spi_rx_buff, 6u);
+		  int32_t ch0 = 0, ch1 = 0;
+		  if(spi_busy == 0u) {
+			  ch0 = adc_Convert24BitSigned(spi_rx_buff, 3u);
+			  ch1 = adc_Convert24BitSigned(spi_rx_buff, 6u);
+		  } else {
+			  ch0 = 0u;
+			  ch1 = 0u;
+		  }
 		  float32_t voltage = (float32_t)ch0 * ADC_SCALE * VOLTAGE_SCALE;
 		  float32_t current = (float32_t)ch1 * (-ADC_SCALE) * CURRENT_SCALE;
 
@@ -299,6 +244,8 @@ int main(void)
 		  if((zero_armed != 0u) && (prev_voltage < 0.0f) && (voltage_filtered >= 0.0f)) {
 			  cyc_cnt++;
 			  end_cycle(&cycle_buffer, &cycle_results, voltage_filtered, prev_voltage);
+
+
 			  /*data_pack.voltage_rms = cycle_results.voltage_rms;
 			  data_pack.current_rms = cycle_results.current_rms;
 			  data_pack.frequency = cycle_results.freq;
@@ -322,20 +269,8 @@ int main(void)
 				  data_ready = 1u;
 			  }
 
-				  // Transient event detection and recording (per cycle)
-				  /*if(voltage_rms >= OV_SETPOINT) {
-					  if((fault & EVENT_OV) == 0u) {
-						  record_event(&eventlog, EVENT_OV, voltage_rms);
-						  fault |= EVENT_OV;
-					  }
-				  } else if(voltage_rms <= UV_SETPOINT) {
-					  if((fault & EVENT_UV) == 0u) {
-						  record_event(&eventlog, EVENT_UV, voltage_rms);
-						  fault |= EVENT_UV;
-					  }
-				  } else fault &= ~(EVENT_OV | EVENT_UV);
-
-				  if(freq >= OF_SETPOINT) {
+				  // Transient event detection and recording
+				  /*if(freq >= OF_SETPOINT) {
 					  if((fault & EVENT_OF) == 0u) {
 						  record_event(&eventlog, EVENT_OF, freq);
 						  fault |= EVENT_OF;
