@@ -56,6 +56,27 @@ void update_cycle(CycleBuffer_t *cycle_buff, float32_t prev_voltage, float32_t v
 	return;
 }
 
+void half_cycle(CycleBuffer_t *cycle_buff, CycleResults_t *cycle_results, float32_t voltage, float32_t prev_voltage) {
+	if((cycle_buff == NULL) || (cycle_buff->sample_count == 0u) || (cycle_results == NULL)) return;
+
+	float32_t inv_samp_cnt = 1.0f / (float32_t)cycle_buff->sample_count;
+
+	float32_t rms_value = 0.0f;
+	(void)arm_sqrt_f32((cycle_buff->voltage_rms_buff * inv_samp_cnt), &rms_value);
+	cycle_results->voltage_rms = rms_value;
+
+	(void)arm_sqrt_f32((cycle_buff->current_rms_buff * inv_samp_cnt), &rms_value);
+	cycle_results->current_rms = rms_value;
+
+	/*cycle_results->active_power = cycle_buff->active_power_buff * inv_samp_cnt;
+	cycle_results->reactive_power = cycle_buff->reactive_power_buff * inv_samp_cnt;
+	cycle_results->apparent_power = cycle_results->voltage_rms * cycle_results->current_rms;
+	cycle_results->pf = cycle_results->active_power / cycle_results->apparent_power;*/
+
+	cycle_buff->sample_count = 0u;
+	return;
+}
+
 void end_cycle(CycleBuffer_t *cycle_buff, CycleResults_t *cycle_results, float32_t voltage, float32_t prev_voltage) {
 	if((cycle_buff == NULL) || (cycle_buff->sample_count == 0u) || (cycle_results == NULL)) return;
 

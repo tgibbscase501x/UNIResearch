@@ -241,47 +241,48 @@ int main(void)
 		    zero_armed = 1u;
 		  }
 
-		  if((zero_armed != 0u) && (prev_voltage < 0.0f) && (voltage_filtered >= 0.0f)) {
-			  cyc_cnt++;
-			  end_cycle(&cycle_buffer, &cycle_results, voltage_filtered, prev_voltage);
+		  if((prev_voltage < 0.0f) && (voltage_filtered >= 0.0f)) {
+			  if(zero_armed!= 0u) {
+				  cyc_cnt++;
+				  end_cycle(&cycle_buffer, &cycle_results, voltage_filtered, prev_voltage);
 
 
-			  /*data_pack.voltage_rms = cycle_results.voltage_rms;
-			  data_pack.current_rms = cycle_results.current_rms;
-			  data_pack.frequency = cycle_results.freq;
-			  data_pack.active_power = cycle_results.active_power;
-			  data_pack.reactive_power = cycle_results.reactive_power;
-			  data_pack.apparent_power = cycle_results.apparent_power;
-			  data_pack.pf = cycle_results.pf;*/
-			  zero_armed = 0u;
-			  //data_ready = 1u;
-			  ninety_period = (uint8_t)cycle_results.ninety_period;
-
-			  if(cyc_cnt >= 10) {
-				  ten_cycle_calc(&cycle_buffer, &test);
-				  data_pack.voltage_rms = cycle_results.voltage_rms;
+				  /*data_pack.voltage_rms = cycle_results.voltage_rms;
 				  data_pack.current_rms = cycle_results.current_rms;
 				  data_pack.frequency = cycle_results.freq;
-				  data_pack.active_power = test.active_power;
-				  data_pack.reactive_power = test.reactive_power;
-				  data_pack.apparent_power = test.apparent_power;
-				  data_pack.pf = test.pf;
-				  data_ready = 1u;
-			  }
+				  data_pack.active_power = cycle_results.active_power;
+				  data_pack.reactive_power = cycle_results.reactive_power;
+				  data_pack.apparent_power = cycle_results.apparent_power;
+				  data_pack.pf = cycle_results.pf;*/
+				  zero_armed = 0u;
+				  //data_ready = 1u;
+				  ninety_period = (uint8_t)cycle_results.ninety_period;
 
-				  // Transient event detection and recording
-				  /*if(freq >= OF_SETPOINT) {
-					  if((fault & EVENT_OF) == 0u) {
-						  record_event(&eventlog, EVENT_OF, freq);
-						  fault |= EVENT_OF;
-					  }
-				  } else if(freq <= UF_SETPOINT) {
-					  if((fault & EVENT_UF) == 0u) {
-						  record_event(&eventlog, EVENT_UF, freq);
-						  fault |= EVENT_UF;
-					  }
-				  } else fault &= ~(EVENT_OF | EVENT_UF);*/
-			  //}
+				  if(cyc_cnt >= 10) {
+					  ten_cycle_calc(&cycle_buffer, &test);
+					  data_pack.voltage_rms = cycle_results.voltage_rms;
+					  data_pack.current_rms = cycle_results.current_rms;
+					  data_pack.frequency = cycle_results.freq;
+					  data_pack.active_power = test.active_power;
+					  data_pack.reactive_power = test.reactive_power;
+					  data_pack.apparent_power = test.apparent_power;
+					  data_pack.pf = test.pf;
+					  data_ready = 1u;
+				  }
+
+					  // Transient event detection and recording
+					  /*if(freq >= OF_SETPOINT) {
+						  if((fault & EVENT_OF) == 0u) {
+							  record_event(&eventlog, EVENT_OF, freq);
+							  fault |= EVENT_OF;
+						  }
+					  } else if(freq <= UF_SETPOINT) {
+						  if((fault & EVENT_UF) == 0u) {
+							  record_event(&eventlog, EVENT_UF, freq);
+							  fault |= EVENT_UF;
+						  }
+					  } else fault &= ~(EVENT_OF | EVENT_UF);*/
+				  //}
 		  }
 		  uint8_t read_index = (uint8_t)(prev_voltage_buffindex - ninety_period);
 	  	  update_cycle(&cycle_buffer, prev_voltage_samp[read_index], voltage, current);
@@ -292,6 +293,7 @@ int main(void)
 			  CDC_Transmit_FS((uint8_t*)&data_pack, sizeof(data_pack)); // Transmit data over USB
 		  }
 		  LL_GPIO_ResetOutputPin(LED_GPIO_Port, LED_Pin);
+		  }
 	  }
     /* USER CODE END WHILE */
 
