@@ -1,6 +1,8 @@
 /*
  * ads131m02.c
  *
+ * This file contains a driver for the Texas Instruments ADS131M02 ADC utilising SPI on the STM32G4.
+ *
  *  Created on: Jun 12, 2026
  *      Author: tgibb
  */
@@ -13,7 +15,7 @@
 #include <string.h>
 #include "arm_math.h"
 
-//extern SPI_HandleTypeDef hspi2;
+//extern SPI_HandleTypeDef hspi2; Removed when no longer using HAL
 extern TIM_HandleTypeDef htim17;
 extern TIM_HandleTypeDef htim1;
 extern volatile uint8_t adc_stream_enabled;
@@ -21,6 +23,10 @@ extern uint8_t spi_tx_buff[12u], spi_rx_buff[12u];
 
 #define ADC_PACKET_SIZE 12u
 
+/* This function waits for the ADC DRDY pin to be pulled low indicating that the ADC has a sample
+ * ready to transmit. If the timeout (specified in uS) is exceeded the function returns a error.
+ * Otherwise the function returns ADC_OK.
+ */
 static ADC_Status_t adc_WaitForDRDY(uint16_t timeout_us) {
 	uint16_t start_time = (uint16_t)__HAL_TIM_GET_COUNTER(&htim1);
 	while(LL_GPIO_IsInputPinSet(ADC_DRDY_GPIO_Port, ADC_DRDY_Pin) != GPIO_PIN_RESET) {
@@ -31,7 +37,11 @@ static ADC_Status_t adc_WaitForDRDY(uint16_t timeout_us) {
 	return ADC_OK;
 }
 
-ADC_Status_t adc_Transfer(uint8_t *tx_buffer, uint8_t *rx_buffer, uint16_t size) {
+/*
+ * This function allows the transmission and reception of data from/to the ADC and
+ * is a lower level function for use in other functions within this driver.
+ */
+static ADC_Status_t adc_Transfer(uint8_t *tx_buffer, uint8_t *rx_buffer, uint16_t size) {
     if((tx_buffer == NULL) || (rx_buffer == NULL)) return ADC_ERROR_NULL_POINTER;
 
     LL_GPIO_ResetOutputPin(SPI2_NSS_GPIO_Port, SPI2_NSS_Pin);
@@ -46,6 +56,10 @@ ADC_Status_t adc_Transfer(uint8_t *tx_buffer, uint8_t *rx_buffer, uint16_t size)
     return ADC_OK;
 }
 
+/*
+ * This function allows the writing of ADC config registers and is a lower level
+ * function designed for use by other functions within this driver.
+ */
 static ADC_Status_t adc_WriteReg(uint8_t address, uint16_t data) {
 
 	if(address > 0x12u) return ADC_ERROR_INVALIDADDR;
@@ -63,6 +77,7 @@ static ADC_Status_t adc_WriteReg(uint8_t address, uint16_t data) {
 	return ADC_OK;
 }
 
+// This function resets the ADC via its reset pin.
 static void adc_Reset(void) {
 	LL_GPIO_ResetOutputPin(ADC_RESET_GPIO_Port, ADC_RESET_Pin);
 	HAL_Delay(1u);	// Hold in reset for > 2048 * tclkin to reset
@@ -71,10 +86,9 @@ static void adc_Reset(void) {
 	return;
 }
 
+// This function flushes the ADC output registers
 static ADC_Status_t adc_Flush(void) {
-
 	uint8_t tx_buffer[12u] = {0u}, rx_buffer[12u] = {0u};
-	HAL_StatusTypeDef spi_status;
 
 	ADC_Status_t adc_status = adc_WaitForDRDY(600u);
 	//if(adc_status != ADC_OK) return adc_status;
@@ -85,6 +99,7 @@ static ADC_Status_t adc_Flush(void) {
 	return ADC_OK;
 }
 
+// This function configers the MCU registers for SPI TX/RX DMA.
 void setup_DMA(void) {
 	LL_DMA_ConfigAddresses(DMA1, LL_DMA_CHANNEL_2, LL_SPI_DMA_GetRegAddr(SPI2),
 			(uint32_t)spi_rx_buff, LL_DMA_DIRECTION_PERIPH_TO_MEMORY);
@@ -99,6 +114,7 @@ void setup_DMA(void) {
 	return;
 }
 
+// This function initalises the ADC with the required settings
 ADC_Status_t adc_Init(uint32_t gain0, uint32_t gain1) {
 	if(HAL_TIM_PWM_Start(&htim17, TIM_CHANNEL_1) != HAL_OK) return ADC_ERROR_TIMER; // Start timer that supplys ADC clock @ around 8 MHz
 	adc_Reset(); // Reset and start clock
@@ -106,7 +122,7 @@ ADC_Status_t adc_Init(uint32_t gain0, uint32_t gain1) {
 	ADC_Status_t adc_status = adc_WriteReg(ADS131M02_REGADR_CLOCK, 0x000eu); // Disable all channels and keep all other settings default
 	if(adc_status != ADC_OK) return adc_status;
 
-	adc_status = adc_WriteReg(ADS131M02_REGADR_CH0_CFG, 0x0000u); //0x0000u
+	adc_status = adc_WriteReg(ADS131M02_REGADR_CH0_CFG, 0x0000u);
 	if(adc_status != ADC_OK) return adc_status;
 
 	adc_status = adc_WriteReg(ADS131M02_REGADR_CH1_CFG, 0x0000u);
@@ -150,7 +166,8 @@ ADC_Status_t adc_Init(uint32_t gain0, uint32_t gain1) {
 	return ADC_OK;
 }
 
-/*ADC_Status_t adc_ReadValues(ADC_Results_t *results) {
+/* These where the original functions used for testing of the ADC before DMA and LL drivers where implemented
+ADC_Status_t adc_ReadValues(ADC_Results_t *results) {
 
 	if(results == NULL) return ADC_ERROR_NULL_POINTER;
 
@@ -177,9 +194,9 @@ ADC_Status_t adc_Init(uint32_t gain0, uint32_t gain1) {
 	results->ch1 = (int32_t)ch1_u24;
 	results->crc = crc;
 	return ADC_OK;
-}*/
+}
 
-/*ADC_Status_t adc_ReadValues_DMA(uint8_t *tx_buffer, uint8_t *rx_buffer) {
+ADC_Status_t adc_ReadValues_DMA(uint8_t *tx_buffer, uint8_t *rx_buffer) {
 
 	if((tx_buffer == NULL) || (rx_buffer == NULL)) return ADC_ERROR_NULL_POINTER;
 	LL_GPIO_ResetOutputPin(SPI2_NSS_GPIO_Port, SPI2_NSS_Pin);
@@ -189,8 +206,9 @@ ADC_Status_t adc_Init(uint32_t gain0, uint32_t gain1) {
 	return ADC_OK;
 }*/
 
-ADC_Status_t adc_ReadValues_DMA(void) {
-    // Only call when previous transaction is complete
+// New LL/DMA read ADC function
+void adc_ReadValues_DMA(void) {
+    // Only will be called when previous transaction is complete
     //LL_DMA_DisableChannel(DMA1, LL_DMA_CHANNEL_2);
     //LL_DMA_DisableChannel(DMA1, LL_DMA_CHANNEL_3);
 
@@ -207,7 +225,7 @@ ADC_Status_t adc_ReadValues_DMA(void) {
 
     LL_SPI_EnableDMAReq_RX(SPI2);
     LL_SPI_EnableDMAReq_TX(SPI2);
-    return ADC_OK;
+    return;
 }
 
 

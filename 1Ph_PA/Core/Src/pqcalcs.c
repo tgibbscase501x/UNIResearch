@@ -1,13 +1,17 @@
 /*
  * pqcalcs.c
  *
+ * This file contains functions for calculation of power quality statistics and is
+ * written for STM32G4.
+ *
  *  Created on: 13 Oct 2026
- *      Author: Tom
+ *  Author: Thomas Gibbs-Case
  */
 
 #include "pqcalcs.h"
 
-void update_goertzel(Goertzel_t *g, float input) {
+/* This function calulates the */
+/*void update_goertzel(Goertzel_t *g, float input) {
 	g->coeff = 2.0f * cosf(2.0f * PI * 50.0f / (SAMP_FREQ / 4));
 	float s0 = input + g->coeff * g->s1 - g->s2;
 	g->s2 = g->s1;
@@ -20,8 +24,41 @@ float32_t goertzel_power(Goertzel_t *g) {
 	g->s1 = 0.0f;
 	g->s2 = 0.0f;
     return (sqrtf(2.0f * power) / 693.0f);
+}*/
+
+void update_rms(RMSBUFF_t *buff, float32_t new_sample) {
+	if(buff == NULL) return;
+
+	buff->rms_buff += new_sample * new_sample;
+	buff->rms_buff_cnt = buff->rms_buff_cnt + 1u;
+	return;
 }
 
+float32_t calc_rms(RMSBUFF_t *buff) {
+	if(buff == NULL) return -1.0f;
+
+	float32_t rms_value = 0.0f;
+
+	if((buff->RMS_started == 1u) && (buff->rms_buff_cnt != 0u)) {
+		if(buff->prev_rms_buff_cnt != 0u) {
+			float32_t rms_buffer = buff->rms_buff + buff->prev_rms_buff;
+			uint32_t samp_cnt = buff->rms_buff_cnt + buff->prev_rms_buff_cnt;
+
+			(void)arm_sqrt_f32((rms_buffer / (float32_t)samp_cnt), &rms_value);
+
+		}
+		buff->prev_rms_buff = buff->rms_buff;
+		buff->prev_rms_buff_cnt = buff->rms_buff_cnt;
+	}
+	buff->rms_buff = 0.0f;
+	buff->rms_buff_cnt = 0u;
+	buff->RMS_started = 1u;
+	return rms_value;
+}
+
+/* This function takes the RMS voltage and determines if a transient even has occured using setpoints.
+ * These setpoints are defined in pqcalcs.h
+ */
 void analyse_voltage(Transient_t *stats, float32_t rms_voltage) {
 	if(stats == NULL) return;
 
@@ -34,86 +71,54 @@ void analyse_voltage(Transient_t *stats, float32_t rms_voltage) {
 	return;
 }
 
-void update_cycle(CycleBuffer_t *cycle_buff, float32_t prev_voltage, float32_t voltage, float32_t current) {
-	if(cycle_buff == NULL) return;
-	if(cycle_buff->sample_count == 0u) {
-		//cycle_buff->ready = 0u;
-		cycle_buff->voltage_rms_buff = 0.0f;
-		cycle_buff->current_rms_buff = 0.0f;
-		//cycle_buff->active_power_buff = 0.0f;
-		//cycle_buff->reactive_power_buff = 0.0f;
+/* This function updates the RMS and other calculation buffers as each sample comes in.
+ * This function was implemented to break up the processing for these calculations.
+ */
+void update_power(POWERBUFF_t *power_buff, float32_t prev_voltage, float32_t voltage, float32_t current) {
+	if(power_buff == NULL) return;
+	if(power_buff->sample_cnt == 0u) {
+		//power_buff->ready = 0u;
+		//power_buff->active_power_buff = 0.0f;
+		//power_buff->reactive_power_buff = 0.0f;
 	}
 
-	static float32_t max_volt;
-	if(voltage > max_volt) max_volt = voltage;
-	cycle_buff->voltage_rms_buff += voltage * voltage;
-	cycle_buff->current_rms_buff += current * current;
-
-	cycle_buff->active_power_buff += voltage * current;
-	cycle_buff->reactive_power_buff += prev_voltage * current;
-	cycle_buff->sample_cnt_power++;
-	cycle_buff->sample_count++;
+	power_buff->active += voltage * current;
+	power_buff->reactive += prev_voltage * current;
+	power_buff->sample_cnt++;
 	return;
 }
 
-void half_cycle(CycleBuffer_t *cycle_buff, CycleResults_t *cycle_results, float32_t voltage, float32_t prev_voltage) {
-	if((cycle_buff == NULL) || (cycle_buff->sample_count == 0u) || (cycle_results == NULL)) return;
+/*
+ * This function is intended to be called periodicly to calculate power results.
+ */
+void calc_power(POWERBUFF_t *power_buff, CapResults_t *cycle_results) {
+	if(power_buff == NULL) return;
+	float32_t inv_samp_cnt = 1.0f / (float32_t)power_buff->sample_cnt;
 
-	float32_t inv_samp_cnt = 1.0f / (float32_t)cycle_buff->sample_count;
-
-	float32_t rms_value = 0.0f;
-	(void)arm_sqrt_f32((cycle_buff->voltage_rms_buff * inv_samp_cnt), &rms_value);
-	cycle_results->voltage_rms = rms_value;
-
-	(void)arm_sqrt_f32((cycle_buff->current_rms_buff * inv_samp_cnt), &rms_value);
-	cycle_results->current_rms = rms_value;
-
-	/*cycle_results->active_power = cycle_buff->active_power_buff * inv_samp_cnt;
-	cycle_results->reactive_power = cycle_buff->reactive_power_buff * inv_samp_cnt;
-	cycle_results->apparent_power = cycle_results->voltage_rms * cycle_results->current_rms;
-	cycle_results->pf = cycle_results->active_power / cycle_results->apparent_power;*/
-
-	cycle_buff->sample_count = 0u;
+	cycle_results->active_power = power_buff->active * inv_samp_cnt;
+	cycle_results->reactive_power = power_buff->reactive * inv_samp_cnt;
+	//cycle_results->apparent_power = cycle_results->voltage_rms * cycle_results->current_rms;
+	cycle_results->pf = cycle_results->active_power / cycle_results->apparent_power;
+	power_buff->sample_cnt = 0u;
 	return;
 }
 
-void end_cycle(CycleBuffer_t *cycle_buff, CycleResults_t *cycle_results, float32_t voltage, float32_t prev_voltage) {
+/*
+ * This function completes the frequency and RMS calculations and should be called once at the end of each cycle.
+ * The frequency calculation includes zero crossing sample linear interpolation.
+ */
+void calc_freq(FREQBuffer_t *cycle_buff, CycleResults_t *cycle_results, float32_t voltage, float32_t prev_voltage) {
 	if((cycle_buff == NULL) || (cycle_buff->sample_count == 0u) || (cycle_results == NULL)) return;
 
 	float32_t a = -prev_voltage / (voltage - prev_voltage);
 
 	float32_t period = (float32_t)cycle_buff->sample_count + a - cycle_buff->prev_a;
-	float32_t inv_samp_cnt = 1.0f / (float32_t)cycle_buff->sample_count;
+	//float32_t inv_samp_cnt = 1.0f / (float32_t)cycle_buff->sample_count;
 
 	cycle_results->ninety_period = roundf(0.25 * period);
 
 	cycle_results->freq = SAMP_FREQ / period;
-
-	float32_t rms_value = 0.0f;
-	(void)arm_sqrt_f32((cycle_buff->voltage_rms_buff * inv_samp_cnt), &rms_value);
-	cycle_results->voltage_rms = rms_value;
-
-	(void)arm_sqrt_f32((cycle_buff->current_rms_buff * inv_samp_cnt), &rms_value);
-	cycle_results->current_rms = rms_value;
-
-	/*cycle_results->active_power = cycle_buff->active_power_buff * inv_samp_cnt;
-	cycle_results->reactive_power = cycle_buff->reactive_power_buff * inv_samp_cnt;
-	cycle_results->apparent_power = cycle_results->voltage_rms * cycle_results->current_rms;
-	cycle_results->pf = cycle_results->active_power / cycle_results->apparent_power;*/
-
 	cycle_buff->prev_a = a;
 	cycle_buff->sample_count = 0u;
-	return;
-}
-
-void ten_cycle_calc(CycleBuffer_t *cycle_buff, CapResults_t *cycle_results) {
-	if(cycle_buff == NULL) return;
-	float32_t inv_samp_cnt = 1.0f / (float32_t)cycle_buff->sample_cnt_power;
-
-	cycle_results->active_power = cycle_buff->active_power_buff * inv_samp_cnt;
-	cycle_results->reactive_power = cycle_buff->reactive_power_buff * inv_samp_cnt;
-	//cycle_results->apparent_power = cycle_results->voltage_rms * cycle_results->current_rms;
-	cycle_results->pf = cycle_results->active_power / cycle_results->apparent_power;
-	cycle_buff->sample_cnt_power = 0u;
 	return;
 }

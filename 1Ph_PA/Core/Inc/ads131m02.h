@@ -67,5 +67,5 @@ typedef struct {
 
 ADC_Status_t adc_Init(uint32_t gain0, uint32_t gain1);
 //ADC_Status_t adc_ReadValues(ADC_Results_t *results);
-ADC_Status_t adc_ReadValues_DMA(void);
+void adc_ReadValues_DMA(void);
 #endif /* INC_ADS131M02_H_ */

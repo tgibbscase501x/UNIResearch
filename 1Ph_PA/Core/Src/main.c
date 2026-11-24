@@ -37,21 +37,30 @@ typedef struct {
 	float32_t voltage_rms;
 	float32_t current_rms;
 	float32_t frequency;
-	float32_t active_power;
-	float32_t reactive_power;
-	float32_t apparent_power;
-	float32_t pf;
+} RMSDATA_t;
 
+typedef struct {
+	uint32_t header;
+	float32_t frequency;
+} FREQDATA_t;
+
+typedef struct {
+	uint32_t header;
+	float32_t active;
+	float32_t reactive;
+	float32_t apparent;
+	float32_t pf;
+} POWERDATA_t;
+
+typedef struct {
+	uint32_t header;
 	uint32_t TRANS_OV_COUNT;
 	uint32_t TRANS_OV_MAX_CYCLES;
 	float32_t TRANS_OV_MAG;
 	uint32_t TRANS_UV_COUNT;
 	uint32_t TRANS_UV_MAX_CYCLES;
 	float32_t TRANS_UV_MAG;
-	//uint16_t cnt;
-	//float32_t data_ch0[256u];
-	//float32_t data_ch1[256u];
-} DATA_Packet_t;
+} EVENTDATA_t;
 
 typedef enum {
 	ERROR_NONE = 0u,
@@ -60,13 +69,6 @@ typedef enum {
 	ERROR_UART = 0b00000100,
 	ERROR_SPI_BUSY = 0b00001000
 } Errors_t;
-
-/*typedef struct {
-	uint32_t seq;
-	uint8_t ready;
-	uint16_t size;
-	float32_t[1024u];
-} Cycle_t;*/
 
 /* USER CODE END PTD */
 
@@ -78,7 +80,11 @@ typedef enum {
 #define ADC_SCALE 				(ADC_VREF / ADC_COUNTS_24BIT)
 #define CURRENT_SCALE 			77.04f
 #define VOLTAGE_SCALE			401.399f
-#define PACKET_HEADER 			0x10101010u
+
+#define RMSDATA_PACKET_HEADER    0x01101010u
+#define POWERDATA_PACKET_HEADER  0x02101010u
+#define EVENTDATA_PACKET_HEADER  0x03101010u
+#define FREQDATA_PACKET_HEADER   0x04101010u
 
 #define FILTER_STAGES 2u
 /* USER CODE END PD */
@@ -101,6 +107,26 @@ uint8_t spi_rx_buff[ADC_PACKET_SIZE] = {0u}, spi_tx_buff[ADC_PACKET_SIZE] = {0u}
 float32_t prev_voltage_samp[256u] = {0.0f}, prev_voltage = 0.0f, power = 0.0f, harmonic_volt = 0.0f;
 uint8_t prev_voltage_buffindex = 0u, ninety_period = 158u;
 
+// Buffers for PQ calulations
+RMSBUFF_t voltage_rms_buff, current_rms_buff;
+POWERBUFF_t power_buff;
+FREQBuffer_t cycle_buffer;
+
+// Packet buffers for USB
+RMSDATA_t rms_data = {
+	.header = RMSDATA_PACKET_HEADER
+};
+FREQDATA_t freq_data = {
+	.header = FREQDATA_PACKET_HEADER
+};
+POWERDATA_t power_data = {
+	.header = POWERDATA_PACKET_HEADER
+};
+EVENTDATA_t event_data = {
+	.header = EVENTDATA_PACKET_HEADER
+};
+
+// Variables for IIR filter for freq. estimation.
 arm_biquad_cascade_df2T_instance_f32 filter;
 static float32_t iir_state[2 * FILTER_STAGES];
 
@@ -120,15 +146,9 @@ static const float32_t coeffs[5 * FILTER_STAGES] = {
    -0.9791121483f      // -a2
 };
 
-DATA_Packet_t data_pack = {
-	.header = PACKET_HEADER,
-	//.data_ch0 = {0.0f},
-	//.data_ch1 = {0.0f}
-};
-
-CycleBuffer_t cycle_buffer;
 CycleResults_t cycle_results;
 
+// Variables for FIR decimation LPF
 arm_fir_decimate_instance_f32 decimator;
 float32_t fir_state[FIR_TAPS + BLOCK_SIZE - 1u];
 float32_t fir_output[BLOCK_SIZE / DECIM_FACTOR];
@@ -225,8 +245,8 @@ int main(void)
 			  ch0 = 0u;
 			  ch1 = 0u;
 		  }
-		  float32_t voltage = (float32_t)ch0 * ADC_SCALE * VOLTAGE_SCALE;
-		  float32_t current = (float32_t)ch1 * (-ADC_SCALE) * CURRENT_SCALE;
+		  float32_t voltage = (float32_t)ch0 * ADC_SCALE;// * VOLTAGE_SCALE;
+		  float32_t current = (float32_t)ch1 * (-ADC_SCALE);// * CURRENT_SCALE;
 
 		  float32_t voltage_filtered = 0.0f;
 		  arm_biquad_cascade_df2T_f32(&filter, &voltage, &voltage_filtered, 1u);
@@ -236,64 +256,58 @@ int main(void)
 		  prev_voltage_samp[prev_voltage_buffindex] = voltage;
 		  prev_voltage_buffindex++;
 
+		  update_rms(&voltage_rms_buff, voltage);
+		  update_rms(&current_rms_buff, current);
+
 		  // Zero crossing detector for frequency calculation
 		  if(voltage_filtered < -0.01f) {
 		    zero_armed = 1u;
 		  }
 
 		  if((prev_voltage < 0.0f) && (voltage_filtered >= 0.0f)) {
+
+			  // This runs every zero crossing
+			  float32_t voltage_rms = calc_rms(&voltage_rms_buff);
+			  float32_t current_rms = calc_rms(&current_rms_buff);
+			  rms_data.voltage_rms = voltage_rms;
+			  rms_data.current_rms = current_rms;
+			  CDC_Transmit_FS((uint8_t*)&rms_data, sizeof(rms_data)); // Transmit data over USB
+
+			  Transient_t stats;
+			  analyse_voltage(&stats, voltage_rms);
+			  //CDC_Transmit_FS((uint8_t*)&rms_data, sizeof(rms_data)); // Transmit data over USB
+
 			  if(zero_armed!= 0u) {
 				  cyc_cnt++;
-				  end_cycle(&cycle_buffer, &cycle_results, voltage_filtered, prev_voltage);
+				  calc_freq(&cycle_buffer, &cycle_results, voltage_filtered, prev_voltage);
 
+				  freq_data.frequency = cycle_results.freq;
+				  CDC_Transmit_FS((uint8_t*)&freq_data, sizeof(freq_data)); // Transmit data over USB
 
-				  /*data_pack.voltage_rms = cycle_results.voltage_rms;
-				  data_pack.current_rms = cycle_results.current_rms;
-				  data_pack.frequency = cycle_results.freq;
-				  data_pack.active_power = cycle_results.active_power;
-				  data_pack.reactive_power = cycle_results.reactive_power;
-				  data_pack.apparent_power = cycle_results.apparent_power;
-				  data_pack.pf = cycle_results.pf;*/
 				  zero_armed = 0u;
 				  //data_ready = 1u;
 				  ninety_period = (uint8_t)cycle_results.ninety_period;
 
-				  if(cyc_cnt >= 10) {
-					  ten_cycle_calc(&cycle_buffer, &test);
-					  data_pack.voltage_rms = cycle_results.voltage_rms;
-					  data_pack.current_rms = cycle_results.current_rms;
-					  data_pack.frequency = cycle_results.freq;
-					  data_pack.active_power = test.active_power;
-					  data_pack.reactive_power = test.reactive_power;
-					  data_pack.apparent_power = test.apparent_power;
-					  data_pack.pf = test.pf;
-					  data_ready = 1u;
+				  if(cyc_cnt >= 10u) {
+					  calc_power(&power_buff, &test);
+					  power_data.active = test.active_power;
+					  power_data.reactive = test.reactive_power;
+					  power_data.apparent = test.apparent_power;
+					  power_data.pf = test.pf;
+					  CDC_Transmit_FS((uint8_t*)&power_data, sizeof(power_data)); // Transmit data over USB
 				  }
-
-					  // Transient event detection and recording
-					  /*if(freq >= OF_SETPOINT) {
-						  if((fault & EVENT_OF) == 0u) {
-							  record_event(&eventlog, EVENT_OF, freq);
-							  fault |= EVENT_OF;
-						  }
-					  } else if(freq <= UF_SETPOINT) {
-						  if((fault & EVENT_UF) == 0u) {
-							  record_event(&eventlog, EVENT_UF, freq);
-							  fault |= EVENT_UF;
-						  }
-					  } else fault &= ~(EVENT_OF | EVENT_UF);*/
-				  //}
+			  }
 		  }
+		  cycle_buffer.sample_count++;
 		  uint8_t read_index = (uint8_t)(prev_voltage_buffindex - ninety_period);
-	  	  update_cycle(&cycle_buffer, prev_voltage_samp[read_index], voltage, current);
+	  	  update_power(&power_buff, prev_voltage_samp[read_index], voltage, current);
 		  prev_voltage = voltage_filtered;
 
-		  if(data_ready == 1u) {
+		  /*if(data_ready == 1u) {
 			  data_ready = 0u;
 			  CDC_Transmit_FS((uint8_t*)&data_pack, sizeof(data_pack)); // Transmit data over USB
-		  }
+		  }*/
 		  LL_GPIO_ResetOutputPin(LED_GPIO_Port, LED_Pin);
-		  }
 	  }
     /* USER CODE END WHILE */
 
