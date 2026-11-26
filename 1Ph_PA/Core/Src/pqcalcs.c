@@ -76,11 +76,6 @@ void analyse_voltage(Transient_t *stats, float32_t rms_voltage) {
  */
 void update_power(POWERBUFF_t *power_buff, float32_t prev_voltage, float32_t voltage, float32_t current) {
 	if(power_buff == NULL) return;
-	if(power_buff->sample_cnt == 0u) {
-		//power_buff->ready = 0u;
-		//power_buff->active_power_buff = 0.0f;
-		//power_buff->reactive_power_buff = 0.0f;
-	}
 
 	power_buff->active += voltage * current;
 	power_buff->reactive += prev_voltage * current;
@@ -92,33 +87,36 @@ void update_power(POWERBUFF_t *power_buff, float32_t prev_voltage, float32_t vol
  * This function is intended to be called periodicly to calculate power results.
  */
 void calc_power(POWERBUFF_t *power_buff, CapResults_t *cycle_results) {
-	if(power_buff == NULL) return;
+	if((power_buff == NULL) || (cycle_results == NULL)) return;
 	float32_t inv_samp_cnt = 1.0f / (float32_t)power_buff->sample_cnt;
 
-	cycle_results->active_power = power_buff->active * inv_samp_cnt;
-	cycle_results->reactive_power = power_buff->reactive * inv_samp_cnt;
-	//cycle_results->apparent_power = cycle_results->voltage_rms * cycle_results->current_rms;
+	float32_t act_pwr = power_buff->active * inv_samp_cnt;
+	float32_t react_pwr = power_buff->reactive * inv_samp_cnt;
+	cycle_results->active_power = act_pwr;
+	cycle_results->reactive_power = react_pwr;
+	cycle_results->apparent_power = sqrtf(act_pwr * act_pwr + react_pwr * react_pwr);
 	cycle_results->pf = cycle_results->active_power / cycle_results->apparent_power;
 	power_buff->sample_cnt = 0u;
+	power_buff->active = 0.0f;
+	power_buff->reactive = 0.0f;
 	return;
 }
 
 /*
  * This function completes the frequency and RMS calculations and should be called once at the end of each cycle.
  * The frequency calculation includes zero crossing sample linear interpolation.
+ * The output is stored in the cycle results buffer as the prev a value is required
  */
-void calc_freq(FREQBuffer_t *cycle_buff, CycleResults_t *cycle_results, float32_t voltage, float32_t prev_voltage) {
-	if((cycle_buff == NULL) || (cycle_buff->sample_count == 0u) || (cycle_results == NULL)) return;
+void calc_freq(uint32_t sample_cnt, float32_t voltage, float32_t prev_voltage, CycleResults_t *cycle_results) {
+	if((cycle_results == NULL) || (sample_cnt == 0u)) return;
+
+	static float32_t prev_a = 0.0f;
 
 	float32_t a = -prev_voltage / (voltage - prev_voltage);
-
-	float32_t period = (float32_t)cycle_buff->sample_count + a - cycle_buff->prev_a;
-	//float32_t inv_samp_cnt = 1.0f / (float32_t)cycle_buff->sample_count;
-
-	cycle_results->ninety_period = roundf(0.25 * period);
+	float32_t period = (float32_t)sample_cnt + a - prev_a;
+	cycle_results->ninety_period = roundf(0.25f * period);
 
 	cycle_results->freq = SAMP_FREQ / period;
-	cycle_buff->prev_a = a;
-	cycle_buff->sample_count = 0u;
+	prev_a = a;
 	return;
 }

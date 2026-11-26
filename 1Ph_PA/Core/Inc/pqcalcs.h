@@ -41,25 +41,14 @@ typedef struct {
 typedef struct {
 	float32_t active;
 	float32_t reactive;
+	float32_t apparent;
 	uint32_t sample_cnt;
 } POWERBUFF_t;
-
-// Stuct to contain buffers for freq calcs
-typedef struct {
-	//uint8_t ready;
-	uint32_t sample_count;
-	float32_t a;
-	float32_t prev_a;
-} FREQBuffer_t;
 
 // Stuct for returning of PQ stats
 typedef struct {
 	float32_t ninety_period;
 	float32_t freq;
-	float32_t active_power;
-	float32_t reactive_power;
-	float32_t apparent_power;
-	float32_t pf;
 } CycleResults_t;
 
 // Stuct for returning of Power estimations
@@ -85,7 +74,7 @@ float32_t calc_rms(RMSBUFF_t *buff);
 void analyse_voltage(Transient_t *stats, float32_t rms_voltage);
 void update_power(POWERBUFF_t *power_buff, float32_t prev_voltage, float32_t voltage, float32_t current);
 void calc_power(POWERBUFF_t *power_buff, CapResults_t *cycle_results);
-void calc_freq(FREQBuffer_t *cycle_buff, CycleResults_t *cycle_results, float32_t voltage, float32_t prev_voltage);
+void calc_freq(uint32_t sample_cnt, float32_t voltage, float32_t prev_voltage, CycleResults_t *cycle_results);
 
 
 #endif /* INC_ADS131M02_H_ */
