@@ -16,8 +16,7 @@
 #include "arm_math.h"
 
 //extern SPI_HandleTypeDef hspi2; Removed when no longer using HAL
-extern TIM_HandleTypeDef htim17;
-extern TIM_HandleTypeDef htim1;
+extern TIM_HandleTypeDef htim17, htim1;
 extern volatile uint8_t adc_stream_enabled;
 extern uint8_t spi_tx_buff[12u], spi_rx_buff[12u];
 

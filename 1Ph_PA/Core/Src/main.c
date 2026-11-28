@@ -83,13 +83,14 @@ typedef enum {
 /* USER CODE END PM */
 
 /* Private variables ---------------------------------------------------------*/
-
+// Timer 1 is used for ADC wait for DRDY
+// Timer 2 is used to measure program timings
+// Timer 17 produces PWM for ADC clock @ ~8Mhz
 TIM_HandleTypeDef htim1;
+TIM_HandleTypeDef htim2;
 TIM_HandleTypeDef htim17;
 
 /* USER CODE BEGIN PV */
-
-uint8_t ret = 0u;
 
 uint32_t usb_seqnum = 0u, cycle_sample_count = 0u;
 
@@ -103,7 +104,6 @@ uint8_t prev_voltage_buffindex = 0u, ninety_period = 158u;
 // Buffers for PQ calulations
 RMSBUFF_t voltage_rms_buff, current_rms_buff;
 POWERBUFF_t power_buff;
-//FREQBuffer_t cycle_buffer;
 
 // Variables for IIR filter for freq. estimation.
 arm_biquad_cascade_df2T_instance_f32 filter;
@@ -134,16 +134,20 @@ float32_t fir_output[BLOCK_SIZE / DECIM_FACTOR];
 float32_t fir_input[BLOCK_SIZE];
 uint16_t fir_samp_cnt = 0u;
 
-Goertzel_t freq;
+BINS_t bins;
 
 uint8_t cyc_cnt = 0u;
 
 CapResults_t test;
 
+float32_t avg = 0u;
+
 USB_PACKET_t tx_queue[USB_TX_QUEUE_SIZE];
 volatile uint32_t tx_head = 0u;
 volatile uint32_t tx_tail = 0u;
 USB_PACKET_t pkt = {0};
+
+float32_t mag[NUM_HARM] = {0.0f};
 
 /* USER CODE END PV */
 
@@ -153,6 +157,7 @@ static void MX_GPIO_Init(void);
 static void MX_DMA_Init(void);
 static void MX_SPI2_Init(void);
 static void MX_TIM17_Init(void);
+static void MX_TIM2_Init(void);
 static void MX_TIM1_Init(void);
 /* USER CODE BEGIN PFP */
 
@@ -213,13 +218,13 @@ int main(void)
   MX_SPI2_Init();
   MX_TIM17_Init();
   MX_USB_Device_Init();
+  MX_TIM2_Init();
   MX_TIM1_Init();
   /* USER CODE BEGIN 2 */
-  //setup_DMA();
-  if(HAL_TIM_Base_Start(&htim1) != HAL_OK) Error_Handler();
+  setup_bins(&bins);
   arm_biquad_cascade_df2T_init_f32(&filter, FILTER_STAGES, coeffs, iir_state);
-  arm_status status = arm_fir_decimate_init_f32(&decimator, FIR_TAPS,
-      DECIM_FACTOR, fir_coeffs, fir_state, BLOCK_SIZE);
+  //arm_status status = arm_fir_decimate_init_f32(&decimator, FIR_TAPS,
+  //    DECIM_FACTOR, fir_coeffs, fir_state, BLOCK_SIZE);
   if(adc_Init(0x8134A6u, 0x800000) != ADC_OK) Error_Handler();
   /* USER CODE END 2 */
 
@@ -228,6 +233,7 @@ int main(void)
   while(1) {
 
 	  if(sync_sample_ready) {
+
 		  LL_GPIO_SetOutputPin(LED_GPIO_Port, LED_Pin);
 		  sync_sample_ready = 0u;
 		  int32_t ch0 = 0, ch1 = 0;
@@ -244,7 +250,9 @@ int main(void)
 		  float32_t voltage_filtered = 0.0f;
 		  arm_biquad_cascade_df2T_f32(&filter, &voltage, &voltage_filtered, 1u);
 
-		  //update_goertzel(&freq, voltage);
+		  for(uint8_t i = 0u; i < NUM_HARM; i++) {
+			  update_goertzel(&bins.bins[i], voltage);
+		  }
 
 		  prev_voltage_samp[prev_voltage_buffindex] = voltage;
 		  prev_voltage_buffindex++;
@@ -297,6 +305,10 @@ int main(void)
 					  pkt.payload[2u] = test.apparent_power;
 					  pkt.payload[3u] = test.pf;
 					  queue_packet(&pkt);
+
+					  for(uint8_t i = 0u; i < NUM_HARM; i++) {
+						  mag[i] = goertzel_power(&bins.bins[i]);
+					  }
 				  }
 			  }
 		  }
@@ -499,12 +511,12 @@ static void MX_TIM1_Init(void)
 
   /* USER CODE END TIM1_Init 1 */
   htim1.Instance = TIM1;
-  htim1.Init.Prescaler = 169;
+  htim1.Init.Prescaler = 167;
   htim1.Init.CounterMode = TIM_COUNTERMODE_UP;
   htim1.Init.Period = 65535;
   htim1.Init.ClockDivision = TIM_CLOCKDIVISION_DIV1;
   htim1.Init.RepetitionCounter = 0;
-  htim1.Init.AutoReloadPreload = TIM_AUTORELOAD_PRELOAD_DISABLE;
+  htim1.Init.AutoReloadPreload = TIM_AUTORELOAD_PRELOAD_ENABLE;
   if (HAL_TIM_Base_Init(&htim1) != HAL_OK)
   {
     Error_Handler();
@@ -522,8 +534,53 @@ static void MX_TIM1_Init(void)
     Error_Handler();
   }
   /* USER CODE BEGIN TIM1_Init 2 */
-
+  if(HAL_TIM_Base_Start(&htim1) != HAL_OK) Error_Handler();
   /* USER CODE END TIM1_Init 2 */
+
+}
+
+/**
+  * @brief TIM2 Initialization Function
+  * @param None
+  * @retval None
+  */
+static void MX_TIM2_Init(void)
+{
+
+  /* USER CODE BEGIN TIM2_Init 0 */
+
+  /* USER CODE END TIM2_Init 0 */
+
+  TIM_ClockConfigTypeDef sClockSourceConfig = {0};
+  TIM_MasterConfigTypeDef sMasterConfig = {0};
+
+  /* USER CODE BEGIN TIM2_Init 1 */
+
+  /* USER CODE END TIM2_Init 1 */
+  htim2.Instance = TIM2;
+  htim2.Init.Prescaler = 0;
+  htim2.Init.CounterMode = TIM_COUNTERMODE_UP;
+  htim2.Init.Period = 4294967295;
+  htim2.Init.ClockDivision = TIM_CLOCKDIVISION_DIV1;
+  htim2.Init.AutoReloadPreload = TIM_AUTORELOAD_PRELOAD_ENABLE;
+  if (HAL_TIM_Base_Init(&htim2) != HAL_OK)
+  {
+    Error_Handler();
+  }
+  sClockSourceConfig.ClockSource = TIM_CLOCKSOURCE_INTERNAL;
+  if (HAL_TIM_ConfigClockSource(&htim2, &sClockSourceConfig) != HAL_OK)
+  {
+    Error_Handler();
+  }
+  sMasterConfig.MasterOutputTrigger = TIM_TRGO_RESET;
+  sMasterConfig.MasterSlaveMode = TIM_MASTERSLAVEMODE_DISABLE;
+  if (HAL_TIMEx_MasterConfigSynchronization(&htim2, &sMasterConfig) != HAL_OK)
+  {
+    Error_Handler();
+  }
+  /* USER CODE BEGIN TIM2_Init 2 */
+  if(HAL_TIM_Base_Start(&htim2) != HAL_OK) Error_Handler();
+  /* USER CODE END TIM2_Init 2 */
 
 }
 

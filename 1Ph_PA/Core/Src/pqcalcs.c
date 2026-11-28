@@ -10,9 +10,18 @@
 
 #include "pqcalcs.h"
 
+void setup_bins(BINS_t *bins) {
+	if(bins == NULL) return;
+	for(uint8_t i = 0u; i < NUM_HARM; i++) {
+		float32_t harmonic = (float32_t)(i + 1u);
+		bins->bins[i].coeff = 2.0f * cosf((2.0f * PI * 50.0f * harmonic) / SAMP_FREQ);
+	}
+	return;
+}
+
 /* This function calulates the */
-/*void update_goertzel(Goertzel_t *g, float input) {
-	g->coeff = 2.0f * cosf(2.0f * PI * 50.0f / (SAMP_FREQ / 4));
+void update_goertzel(Goertzel_t *g, float input) {
+	if(g == NULL) return;
 	float s0 = input + g->coeff * g->s1 - g->s2;
 	g->s2 = g->s1;
 	g->s1 = s0;
@@ -23,8 +32,8 @@ float32_t goertzel_power(Goertzel_t *g) {
 	float power = g->s1 * g->s1 + g->s2 * g->s2 - g->coeff * g->s1 * g->s2;
 	g->s1 = 0.0f;
 	g->s2 = 0.0f;
-    return (sqrtf(2.0f * power) / 693.0f);
-}*/
+    return (sqrtf(2.0f * power) / 6250.0f);
+}
 
 void update_rms(RMSBUFF_t *buff, float32_t new_sample) {
 	if(buff == NULL) return;

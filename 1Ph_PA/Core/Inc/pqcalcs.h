@@ -15,6 +15,8 @@
 #define TRANS_UV_SP 210.0f
 #define TRANS_OV_SP 253.0f
 
+#define NUM_HARM 20u
+
 // Enum for defintion of short term voltage transients.
 typedef enum {
 	NONE,
@@ -24,11 +26,14 @@ typedef enum {
  
 // Stuct for storage of Goertzel calulations
  typedef struct {
-	float s1;
-	float s2;
-	float coeff;
-	//uint8_t harmonics;
+	float32_t s1;
+	float32_t s2;
+	float32_t coeff;
 } Goertzel_t;
+
+typedef struct {
+	Goertzel_t bins[NUM_HARM];
+} BINS_t;
 
 typedef struct {
 	uint8_t RMS_started;
@@ -67,6 +72,7 @@ typedef struct {
 } Transient_t;
 
 // Function prototypes
+void setup_bins(BINS_t *bins);
 void update_goertzel(Goertzel_t *g, float input);
 float goertzel_power(Goertzel_t *g);
 void update_rms(RMSBUFF_t *buff, float32_t new_sample);
