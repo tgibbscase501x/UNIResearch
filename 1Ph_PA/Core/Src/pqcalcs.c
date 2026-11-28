@@ -14,7 +14,8 @@ void setup_bins(BINS_t *bins) {
 	if(bins == NULL) return;
 	for(uint8_t i = 0u; i < NUM_HARM; i++) {
 		float32_t harmonic = (float32_t)(i + 1u);
-		bins->bins[i].coeff = 2.0f * cosf((2.0f * PI * 50.0f * harmonic) / SAMP_FREQ);
+		//p = 0;
+		bins->bins[i].coeff = 2.0f * cosf((2.0f * PI * harmonic / 625.0f));
 	}
 	return;
 }
@@ -29,6 +30,7 @@ void update_goertzel(Goertzel_t *g, float input) {
 }
 
 float32_t goertzel_power(Goertzel_t *g) {
+	if(g == NULL) return 0.0f;
 	float power = g->s1 * g->s1 + g->s2 * g->s2 - g->coeff * g->s1 * g->s2;
 	g->s1 = 0.0f;
 	g->s2 = 0.0f;

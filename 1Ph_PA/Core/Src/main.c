@@ -45,7 +45,7 @@ typedef struct {
 typedef struct {
     uint32_t header;
     uint32_t sequence;
-    float32_t payload[5u];
+    float32_t payload[24u];
 } USB_PACKET_t;
 
 typedef enum {
@@ -281,7 +281,7 @@ int main(void)
 			  analyse_voltage(&stats, voltage_rms);
 
 			  // This runs once per cycle
-			  if(zero_armed!= 0u) {
+			  if((zero_armed!= 0u) && (voltage_rms > 1.0f)) {
 				  cyc_cnt++;
 				  calc_freq(cycle_sample_count, voltage_filtered, prev_voltage, &cycle_results);
 				  cycle_sample_count = 0u;
@@ -304,6 +304,11 @@ int main(void)
 					  pkt.payload[1u] = test.reactive_power;
 					  pkt.payload[2u] = test.apparent_power;
 					  pkt.payload[3u] = test.pf;
+
+					  for(uint8_t i = 0u; i < NUM_HARM; i++) {
+						  uint8_t index = i + 4u;
+						  pkt.payload[index] = mag[i];
+					  }
 					  queue_packet(&pkt);
 
 					  for(uint8_t i = 0u; i < NUM_HARM; i++) {
